@@ -293,6 +293,7 @@ defmodule SelectoDBSQLite.Adapter do
   def render_grouping_sets(selecto, opts), do: SelectoDBSQLite.Rollup.render(selecto, opts)
 
   @impl true
+  @spec rollback(term(), term()) :: no_return()
   def rollback(conn, reason) do
     connection = unwrap_connection(conn)
     throw({__MODULE__, :rollback, connection, reason})
