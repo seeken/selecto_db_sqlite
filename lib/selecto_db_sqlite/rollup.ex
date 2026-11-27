@@ -356,6 +356,7 @@ defmodule SelectoDBSQLite.Rollup do
   # A shape the emulation cannot express; render/2 refuses it for the mode.
   defp unsupported!(message), do: throw({__MODULE__, :unsupported, message})
 
+  @spec refuse!(term(), term()) :: no_return()
   defp refuse!(feature, message) do
     error =
       Selecto.Error.validation_error("Unsupported SQLite #{feature}: " <> message, %{
