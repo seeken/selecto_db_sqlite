@@ -29,7 +29,7 @@ defmodule SelectoDBSQLite.ParameterValueTest do
 
     %{
       connection: connection,
-      query: Selecto.configure(domain, connection, adapter: Adapter, validate: false)
+      query: Selecto.configure!(domain, connection, adapter: Adapter, validate: false)
     }
   end
 
@@ -78,14 +78,14 @@ defmodule SelectoDBSQLite.ParameterValueTest do
 
     # The second row's malformed JSON fails as its step runs.
     read =
-      Selecto.configure(domain, connection, adapter: Adapter, validate: false)
+      Selecto.configure!(domain, connection, adapter: Adapter, validate: false)
       |> Selecto.filter({:raw_sql_filter, "json_extract(doc, '$.a') IS NULL"})
       |> Selecto.select(["id"])
       |> Selecto.order_by("id")
 
     assert {:error, %Selecto.Error{} = error} = Selecto.execute(read)
     assert {:ok, stream} = Selecto.execute_stream(read)
-    refused = assert_raise Selecto.Error.Refused, fn -> Enum.to_list(stream) end
+    refused = assert_raise Selecto.Error, fn -> Enum.to_list(stream) end
 
     assert {refused.type, refused.message, refused.details} ==
              {error.type, error.message, error.details}
@@ -146,7 +146,7 @@ defmodule SelectoDBSQLite.ParameterValueTest do
 
     rows = fn filter ->
       {:ok, {rows, _, _}} =
-        Selecto.configure(domain, connection, adapter: Adapter, validate: false)
+        Selecto.configure!(domain, connection, adapter: Adapter, validate: false)
         |> Selecto.filter(filter)
         |> Selecto.select(["id"])
         |> Selecto.execute()
@@ -214,7 +214,7 @@ defmodule SelectoDBSQLite.ParameterValueTest do
     }
 
     read = fn filter ->
-      Selecto.configure(domain, connection, adapter: Adapter, validate: false)
+      Selecto.configure!(domain, connection, adapter: Adapter, validate: false)
       |> Selecto.filter(filter)
       |> Selecto.select(["id"])
       |> Selecto.execute()
@@ -307,7 +307,7 @@ defmodule SelectoDBSQLite.ParameterValueTest do
 
     for field <- ["cb", "cu"] do
       assert {:ok, {[[1]], _, _}} =
-               Selecto.configure(domain, connection, adapter: Adapter, validate: false)
+               Selecto.configure!(domain, connection, adapter: Adapter, validate: false)
                |> Selecto.filter({field, Decimal.new("1E+2")})
                |> Selecto.select(["id"])
                |> Selecto.execute()
@@ -365,13 +365,13 @@ defmodule SelectoDBSQLite.ParameterValueTest do
     }
 
     read =
-      Selecto.configure(domain, connection, adapter: Adapter, validate: false)
+      Selecto.configure!(domain, connection, adapter: Adapter, validate: false)
       |> Selecto.select(["id", "x"])
 
     assert {:error, %Selecto.Error{type: :query_error}} = Selecto.execute(read)
 
     assert {:ok, stream} = Selecto.execute_stream(read)
-    assert_raise Selecto.Error.Refused, fn -> Enum.to_list(stream) end
+    assert_raise Selecto.Error, fn -> Enum.to_list(stream) end
 
     finite = Selecto.filter(read, {"id", 2})
     assert {:ok, {[[2, 1.5]], _, _}} = Selecto.execute(finite)
@@ -404,7 +404,7 @@ defmodule SelectoDBSQLite.ParameterValueTest do
     }
 
     read = fn value ->
-      Selecto.configure(domain, connection, adapter: Adapter, validate: false)
+      Selecto.configure!(domain, connection, adapter: Adapter, validate: false)
       |> Selecto.filter({"u", value})
       |> Selecto.select(["id"])
     end

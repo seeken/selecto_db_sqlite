@@ -18,7 +18,7 @@ defmodule SelectoDBSQLite.LateralTest do
 
   defp root(db, source),
     do:
-      Selecto.configure(domain(source), Selecto.Runtime.Context.new(Adapter, db),
+      Selecto.configure!(domain(source), Selecto.Runtime.Context.new(Adapter, db),
         adapter: Adapter
       )
 
@@ -84,7 +84,7 @@ defmodule SelectoDBSQLite.LateralTest do
         }
       })
 
-    Selecto.configure(authored, Selecto.Runtime.Context.new(Adapter, ctx.db), adapter: Adapter)
+    Selecto.configure!(authored, Selecto.Runtime.Context.new(Adapter, ctx.db), adapter: Adapter)
     |> Selecto.with_lateral("child")
     |> Selecto.select(["id", "child.order_id"])
     |> Selecto.order_by(["id", "child.order_id"])
@@ -156,7 +156,7 @@ defmodule SelectoDBSQLite.LateralTest do
     assert rows(q) == [[1, 102], [2, 103], [3, 105], [4, nil]]
 
     strict =
-      Selecto.configure(domain(ctx.people), Selecto.Runtime.Context.new(Adapter, ctx.db),
+      Selecto.configure!(domain(ctx.people), Selecto.Runtime.Context.new(Adapter, ctx.db),
         adapter: Adapter,
         mode: :strict
       )
@@ -187,7 +187,7 @@ defmodule SelectoDBSQLite.LateralTest do
       })
 
     child = fn _ ->
-      Selecto.configure(authored, Selecto.Runtime.Context.new(Adapter, ctx.db), adapter: Adapter)
+      Selecto.configure!(authored, Selecto.Runtime.Context.new(Adapter, ctx.db), adapter: Adapter)
       |> Selecto.select(["id"])
       |> Selecto.filter({"person_id", {:ref, "selecto_root.id"}})
     end
@@ -222,7 +222,7 @@ defmodule SelectoDBSQLite.LateralTest do
       })
 
     q =
-      Selecto.configure(authored, Selecto.Runtime.Context.new(Adapter, ctx.db), adapter: Adapter)
+      Selecto.configure!(authored, Selecto.Runtime.Context.new(Adapter, ctx.db), adapter: Adapter)
       |> Selecto.with_lateral("latest_order")
       |> Selecto.select(["name", "latest_order.id"])
       |> Selecto.order_by(["id"])
@@ -391,7 +391,7 @@ defmodule SelectoDBSQLite.LateralTest do
       })
 
     q =
-      Selecto.configure(authored, Selecto.Runtime.Context.new(Adapter, ctx.db), adapter: Adapter)
+      Selecto.configure!(authored, Selecto.Runtime.Context.new(Adapter, ctx.db), adapter: Adapter)
       |> Selecto.Tenant.require_tenant_filter("tenant_id", 1)
       |> Selecto.with_lateral("latest_order")
       |> Selecto.select(["id", "latest_order.id"])
@@ -432,7 +432,7 @@ defmodule SelectoDBSQLite.LateralTest do
     authored = domain(ctx.orders) |> Map.put(:required_filters, [{"state", "open'); --?"}])
 
     base =
-      Selecto.configure(authored, Selecto.Runtime.Context.new(Adapter, ctx.db), adapter: Adapter)
+      Selecto.configure!(authored, Selecto.Runtime.Context.new(Adapter, ctx.db), adapter: Adapter)
       |> Selecto.Tenant.require_tenant_filter("tenant_id", 1)
 
     child = fn _ ->
@@ -505,7 +505,7 @@ defmodule SelectoDBSQLite.LateralTest do
       })
 
     q =
-      Selecto.configure(authored, Selecto.Runtime.Context.new(Adapter, ctx.db), adapter: Adapter)
+      Selecto.configure!(authored, Selecto.Runtime.Context.new(Adapter, ctx.db), adapter: Adapter)
       |> Selecto.with_lateral("child")
       |> Selecto.select(["id", "child.__selecto_lateral_1"])
       |> Selecto.order_by(["id"])
@@ -582,7 +582,7 @@ defmodule SelectoDBSQLite.LateralTest do
         }
       })
 
-    Selecto.configure(authored, Selecto.Runtime.Context.new(Adapter, db), adapter: Adapter)
+    Selecto.configure!(authored, Selecto.Runtime.Context.new(Adapter, db), adapter: Adapter)
     |> Selecto.with_lateral("child")
     |> Selecto.select(["id", "child.order_id"])
     |> Selecto.order_by(["id", "child.order_id"])

@@ -77,7 +77,7 @@ defmodule SelectoDBSQLite.CoDomainFtsLookupTest do
   end
 
   def target(db, authored \\ domain()),
-    do: Selecto.configure(authored, Selecto.Runtime.Context.new(Adapter, db), adapter: Adapter)
+    do: Selecto.configure!(authored, Selecto.Runtime.Context.new(Adapter, db), adapter: Adapter)
 
   test "D080 mapping, named and request scopes, tokenless result and bound rank", %{db: db} do
     authored = domain()

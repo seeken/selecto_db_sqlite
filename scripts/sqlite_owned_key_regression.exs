@@ -8,7 +8,7 @@ defmodule SelectoDBSQLite.NativeOwnedKeyTest do
   use ExUnit.Case, async: true
 
   alias SelectoDBSQLite.Adapter
-  alias SelectoUpdato.Error
+  alias Selecto.Error
 
   for mode <- [:update, :remove, :empty_sync, :insert, :hydrate, :child_rule] do
     test "public #{mode} refuses a child comparator that aliases another parent's key" do

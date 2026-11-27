@@ -111,7 +111,7 @@ defmodule SelectoDBSQLite.JsonContainmentTest do
         ] do
       query =
         domain
-        |> Selecto.configure(connection, adapter: Adapter)
+        |> Selecto.configure!(connection, adapter: Adapter)
         |> Selecto.select(["id"])
         |> Selecto.filter({"payload", {:json_contains, needle}})
         |> Selecto.order_by(["id"])
@@ -210,7 +210,7 @@ defmodule SelectoDBSQLite.JsonContainmentTest do
     for {needle, expected} <- [{%{"n" => 1}, []}, {%{"n" => 9_007_199_254_740_993}, [[2]]}] do
       query =
         domain
-        |> Selecto.configure(connection, adapter: Adapter)
+        |> Selecto.configure!(connection, adapter: Adapter)
         |> Selecto.select(["id"])
         |> Selecto.filter({"payload", {:json_contains, needle}})
 

@@ -48,7 +48,7 @@ defmodule SelectoDBSQLite.NativeSchemaReplaceTest do
 
     query =
       domain("items")
-      |> Selecto.configure(db, adapter: Adapter)
+      |> Selecto.configure!(db, adapter: Adapter)
       |> Selecto.filter([{:quantity, nil}])
 
     operation =
@@ -235,7 +235,7 @@ defmodule SelectoDBSQLite.NativeSchemaReplaceTest do
     )
 
     before = sql(db, "SELECT total_changes()")
-    query = domain("items") |> Selecto.configure(db, adapter: Adapter) |> Selecto.select(["id"])
+    query = domain("items") |> Selecto.configure!(db, adapter: Adapter) |> Selecto.select(["id"])
     assert {:ok, _result} = Selecto.execute(query)
     assert sql(db, "SELECT owner FROM unrelated") == [[1]]
     assert sql(db, "SELECT total_changes()") == before

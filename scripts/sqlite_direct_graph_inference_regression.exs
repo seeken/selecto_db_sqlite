@@ -301,7 +301,7 @@ defmodule SelectoDBSQLite.DirectGraphInferenceRegression do
 
     query =
       imported
-      |> Selecto.configure(runtime, adapter: Adapter, validate: false)
+      |> Selecto.configure!(runtime, adapter: Adapter, validate: false)
       |> Selecto.filter({"tenant_id", 7})
 
     assert {:error, %{type: :missing_tenant_scope}} =

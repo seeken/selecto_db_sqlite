@@ -44,7 +44,7 @@ defmodule SelectoDBSQLite.ComputedShorthandTest do
         (10, NULL, '2026-06-01 00:00:00', '2026-06-01')
       """)
 
-      %{base: Selecto.configure(domain(), connection, adapter: Adapter)}
+      %{base: Selecto.configure!(domain(), connection, adapter: Adapter)}
     end
 
     test "whole calendar days whatever the time, negative when reversed, NULL when missing", %{
@@ -142,7 +142,7 @@ defmodule SelectoDBSQLite.ComputedShorthandTest do
       end)
 
       execute!(connection, "INSERT INTO loads VALUES (8, NULL)")
-      %{base: Selecto.configure(loads_domain(), connection, adapter: Adapter)}
+      %{base: Selecto.configure!(loads_domain(), connection, adapter: Adapter)}
     end
 
     test "counts calendar months back from the current month, bounds inclusive", %{base: base} do

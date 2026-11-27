@@ -27,7 +27,7 @@ defmodule SelectoDBSQLite.ReadClockBucketsTest do
     end
 
     base =
-      Selecto.configure(
+      Selecto.configure!(
         domain,
         Selecto.Runtime.Context.new(SelectoDBSQLite.Adapter, connection),
         adapter: SelectoDBSQLite.Adapter

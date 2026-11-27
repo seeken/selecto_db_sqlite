@@ -36,7 +36,7 @@ config = [
   foreign_keys: :on
 ]
 
-selecto = Selecto.configure(domain, config, adapter: SelectoDBSQLite.Adapter)
+selecto = Selecto.configure!(domain, config, adapter: SelectoDBSQLite.Adapter)
 ```
 
 ## Feature Support

@@ -112,7 +112,7 @@ defmodule SelectoDBSQLite.Adapter do
   def normalize_execution_result(result), do: {:error, {:invalid_adapter_result, result}}
 
   @impl true
-  def normalize_error(%Selecto.Error{} = error), do: error
+  def normalize_error(%Selecto.Error{} = error), do: Selecto.Error.normalize(error)
 
   def normalize_error(%Exqlite.Error{message: message}) when is_binary(message),
     do: sanitized_read_error(message)
@@ -291,6 +291,12 @@ defmodule SelectoDBSQLite.Adapter do
   # CUBE and GROUPING SETS: one UNION ALL branch per grouping set, as rollups.
   @impl true
   def render_grouping_sets(selecto, opts), do: SelectoDBSQLite.Rollup.render(selecto, opts)
+
+  @impl true
+  def rollback(conn, reason) do
+    connection = unwrap_connection(conn)
+    throw({__MODULE__, :rollback, connection, reason})
+  end
 
   def transaction(conn, fun), do: transaction(conn, fun, [])
 
@@ -1271,7 +1277,11 @@ defmodule SelectoDBSQLite.Adapter do
   rescue
     exception -> rollback(connection, boundary, {:transaction_exception, exception})
   catch
-    kind, reason -> rollback(connection, boundary, {kind, reason})
+    :throw, {__MODULE__, :rollback, ^connection, reason} ->
+      rollback(connection, boundary, reason)
+
+    kind, reason ->
+      rollback(connection, boundary, {kind, reason})
   after
     put_transaction_depth(connection, max(depth - 1, 0))
   end

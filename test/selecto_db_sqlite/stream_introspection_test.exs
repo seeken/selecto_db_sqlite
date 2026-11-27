@@ -35,7 +35,7 @@ defmodule SelectoDBSQLite.StreamIntrospectionTest do
 
     assert {:ok, stream, _columns} = Adapter.stream(connection, sql, [], timeout: 10)
 
-    assert_raise Selecto.Error.Refused, ~r/SQLite stream timed out/, fn ->
+    assert_raise Selecto.Error, ~r/SQLite stream timed out/, fn ->
       Enum.to_list(stream)
     end
 
@@ -122,7 +122,7 @@ defmodule SelectoDBSQLite.StreamIntrospectionTest do
     execute!(connection, "INSERT INTO items VALUES (1, 'first'), (2, 'second')")
 
     query =
-      Selecto.configure(
+      Selecto.configure!(
         %{
           name: "items",
           source: %{

@@ -19,7 +19,7 @@ defmodule SelectoDBSQLite.GroupingSetsTest do
         "(4,'west','web',1,7),(5,'west',NULL,2,3),(6,NULL,'store',1,40)"
     )
 
-    %{base: Selecto.configure(domain(), connection, adapter: Adapter)}
+    %{base: Selecto.configure!(domain(), connection, adapter: Adapter)}
   end
 
   test "a cube is one branch per subset, telling NULL keys from subtotals", %{base: base} do

@@ -21,7 +21,7 @@ defmodule SelectoDBSQLite.RollupTest do
       "INSERT INTO orders VALUES (1,1,'open',2,7),(2,2,'open',10,7),(3,3,'open',20.5,7),(4,1,'closed',2,7),(5,NULL,'orphan',100,8)"
     )
 
-    base = Selecto.configure(domain(), connection, adapter: Adapter)
+    base = Selecto.configure!(domain(), connection, adapter: Adapter)
     %{connection: connection, base: base}
   end
 
@@ -104,7 +104,7 @@ defmodule SelectoDBSQLite.RollupTest do
     domain = Map.put(domain(), :required_filters, [{"tenant_id", 7}])
 
     query =
-      Selecto.configure(domain, connection, adapter: Adapter, mode: :strict)
+      Selecto.configure!(domain, connection, adapter: Adapter, mode: :strict)
       |> Selecto.filter({"state", "open"})
       |> rollup(["state", "person_id"])
 
@@ -287,7 +287,7 @@ defmodule SelectoDBSQLite.RollupTest do
 
   test "legacy adapter name delegates the whole-query renderer", %{connection: connection} do
     query =
-      Selecto.configure(domain(), connection, adapter: Selecto.DB.SQLite)
+      Selecto.configure!(domain(), connection, adapter: Selecto.DB.SQLite)
       |> rollup(["state"])
 
     assert [nil, 5, 1] in rows(query)

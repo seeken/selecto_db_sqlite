@@ -56,7 +56,7 @@ defmodule SelectoDBSQLite.RowStream do
               raise_error(reason)
           end
         rescue
-          refusal in Selecto.Error.Refused ->
+          refusal in Selecto.Error ->
             SelectoDBSQLite.QueryGuard.restore(connection, prior)
             reraise refusal, __STACKTRACE__
 
@@ -89,7 +89,7 @@ defmodule SelectoDBSQLite.RowStream do
             Exqlite.Sqlite3.interrupt(connection)
             Task.shutdown(task)
 
-            raise Selecto.Error.Refused, Selecto.Error.timeout_error("SQLite stream timed out")
+            raise Selecto.Error, Selecto.Error.timeout_error("SQLite stream timed out")
         end
       end,
       fn {statement, _deadline, prior} ->
@@ -101,7 +101,7 @@ defmodule SelectoDBSQLite.RowStream do
               :ok
 
             _ ->
-              raise Selecto.Error.Refused,
+              raise Selecto.Error,
                     Selecto.Error.connection_error("SQLite read-only state could not be restored")
           end
         end
@@ -110,6 +110,6 @@ defmodule SelectoDBSQLite.RowStream do
   end
 
   # Raised while the stream is enumerated: the Selecto.Error the non-stream
-  # path returns for the same failure, as Selecto.Error.Refused.
+  # path returns for the same failure, as Selecto.Error.
   defp raise_error(reason), do: Selecto.Error.raise_stream_failure!(Adapter, reason)
 end

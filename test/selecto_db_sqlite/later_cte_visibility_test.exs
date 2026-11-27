@@ -37,7 +37,7 @@ defmodule SelectoDBSQLite.LaterCteVisibilityTest do
         associations: %{}
       }
     }
-    |> Selecto.configure(db, adapter: Adapter, validate: false)
+    |> Selecto.configure!(db, adapter: Adapter, validate: false)
   end
 
   defp lk(db) do

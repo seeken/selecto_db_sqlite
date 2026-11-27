@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Normalize public read refusals to `%Selecto.Error{code, type, details}` and
+  support opaque rollback reasons from the core transaction boundary. Native
+  call sites use the core 0.6 `configure!/3` constructor; lazy read failures
+  raise `Selecto.Error` directly where streams are supported.
+
 - `days_between` computed values (`julianday(date(...))` of the text-stored
   dates and datetimes) and `:month_ranges` buckets (calendar months ago).
 - The double rule follows SQLite's own read of a number (19 significant
@@ -26,7 +31,7 @@
   error, and the connection's read guard is restored, instead of an
   ArgumentError that left the connection refusing every later read.
 - A failure while a stream is enumerated (a refused stored value, a server
-  error, a timeout) raises `Selecto.Error.Refused` typed as the non-stream
+  error, a timeout) raises `Selecto.Error` typed as the non-stream
   read would return it, instead of a RuntimeError carrying only a message.
 - A rollup SQLite cannot render, or one on a provider without rollup support,
   refuses typed (`unsupported_feature: :rollup`) through every execute entry

@@ -169,7 +169,7 @@ defmodule SelectoDBSQLite.JsonPredicatesTest do
     seed(context.connection, [%{"a" => true}, %{"a" => 1}, %{"a" => nil}, %{}])
 
     query =
-      Selecto.configure(
+      Selecto.configure!(
         %{
           name: "documents",
           source: %{
