@@ -44,6 +44,25 @@ defmodule SelectoDBSQLite.TransactionStreamCleanupTest do
     assert query_only(ctx.connection) == 0
   end
 
+  test "a stream acquired inside the first reducer restores guards in acquisition order", ctx do
+    assert {:ok, :done} =
+             Selecto.transaction(ctx.engine, fn tx ->
+               {:ok, first} = Selecto.execute_stream(Selecto.select(tx, [{:raw_sql, "id"}]))
+
+               assert {:suspended, _, _} =
+                        Enumerable.reduce(first, {:cont, []}, fn row, acc ->
+                          suspend(tx)
+                          {:suspend, [row | acc]}
+                        end)
+
+               :done
+             end)
+
+    assert query_only(ctx.connection) == 0
+    assert {:ok, _} = Adapter.execute(ctx.connection, "INSERT INTO items VALUES (2)", [], [])
+    assert rows(ctx.connection) == [[1], [2]]
+  end
+
   test "a partly consumed stream closes before explicit rollback returns", ctx do
     assert {:error, %Error{code: :rolled_back}} =
              Selecto.transaction(ctx.engine, fn tx ->
