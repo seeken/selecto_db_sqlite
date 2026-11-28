@@ -452,6 +452,57 @@ defmodule SelectoDBSQLite.LateralTest do
     assert base.set.required_filters == [{"state", "open'); --?"}, {"tenant_id", 1}]
   end
 
+  test "engine tenant scope admits its provenance and keeps the tenant inside each child", ctx do
+    sql(ctx.db, "INSERT INTO orders VALUES(999,1,'open',2)")
+    orders = Map.put(ctx.orders, :tenant_field, :tenant_id)
+
+    child = fn _ ->
+      root(ctx.db, orders)
+      |> Selecto.with_tenant(%{tenant_id: 1, tenant_field: :tenant_id})
+      |> Selecto.apply_tenant_scope()
+      |> Selecto.select([X.as("id", "order_id")])
+      |> Selecto.filter([{"person_id", {:ref, "selecto_root.id"}}, {"state", "open"}])
+    end
+
+    assert child.(nil).set.engine_tenant_filters == [{"tenant_id", 1}]
+
+    member = named_join(ctx.db, ctx.people, child, :left)
+    assert rows(member) == [[1, 101], [2, 103], [3, 105], [4, nil]]
+    {statement, params} = Selecto.to_sql(member)
+    refute statement =~ "LATERAL"
+    assert params == [1, "open"]
+
+    ad_hoc =
+      root(ctx.db, ctx.people)
+      |> Selecto.lateral_join(:left, child, "child")
+      |> Selecto.select(["id", "child.order_id"])
+      |> Selecto.order_by(["id", "child.order_id"])
+
+    assert rows(ad_hoc) == [[1, 101], [2, 103], [3, 105], [4, nil]]
+    assert elem(Selecto.to_sql(ad_hoc), 1) == [1, "open"]
+  end
+
+  test "engine tenant provenance outside the enforced child predicates refuses", ctx do
+    forged = [
+      [{"tenant_id", 2}],
+      [{"tenant_id", {:ref, "selecto_root.tenant_id"}}],
+      {"tenant_id", 1}
+    ]
+
+    for provenance <- forged do
+      q =
+        joined(ctx, :left, fn child ->
+          child
+          |> Selecto.Tenant.require_tenant_filter("tenant_id", 1)
+          |> Map.update!(:set, &Map.put(&1, :engine_tenant_filters, provenance))
+        end)
+
+      {message, calls} = native_calls(ctx.db, fn -> refusal(q) end)
+      assert message =~ "ordinary unjoined row query"
+      assert calls == []
+    end
+  end
+
   test "rank fields quote native reserved and mixed-case identifiers", ctx do
     sql(ctx.db, "CREATE TABLE roots(id INTEGER,\"group\" INTEGER)")
     sql(ctx.db, "CREATE TABLE children(id INTEGER,\"group\" INTEGER,\"Order\" INTEGER)")

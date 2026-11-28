@@ -17,6 +17,9 @@ defmodule SelectoDBSQLite.Lateral do
     # Provenance only (R24): which of `filtered` are host scope.
     :host_filtered,
     :required_filters,
+    # Provenance only: which of `required_filters` apply_tenant_scope/2 added
+    # for the trusted engine tenant. The predicates themselves stay required.
+    :engine_tenant_filters,
     :order_by,
     :group_by,
     :post_retarget_filters,
@@ -68,9 +71,23 @@ defmodule SelectoDBSQLite.Lateral do
           List.wrap(Map.get(child.set, :host_filtered)),
           &(&1 in List.wrap(Map.get(child.set, :filtered)))
         ) and
+        engine_tenant_provenance?(child) and
         Enum.all?(Map.get(child.domain, :required_filters, []), &predicate?(child, &1, 0))
 
     if valid, do: :ok, else: error("SQLite lateral child must be an ordinary unjoined row query")
+  end
+
+  # Every engine tenant predicate must still be an enforced, scalar required
+  # filter on a stored child field, so lowering keeps it inside each partition.
+  defp engine_tenant_provenance?(child) do
+    case Map.get(child.set, :engine_tenant_filters, []) do
+      filters when is_list(filters) and length(filters) <= 128 ->
+        required = List.wrap(Map.get(child.set, :required_filters))
+        Enum.all?(filters, &(&1 in required and predicate?(child, &1, 0)))
+
+      _ ->
+        false
+    end
   end
 
   defp projections(child) do
