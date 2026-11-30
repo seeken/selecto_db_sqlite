@@ -685,3 +685,11 @@ join it as a nested savepoint. Owner termination rolls back and restores read
 state before handoff. Same-process nesting and caller-owned rollback are retained.
 Direct calls on a raw Exqlite handle are a trusted host bypass and require host
 serialization; the adapter cannot observe transaction control that bypasses it.
+
+Cancellation waits for native statement cleanup before another operation can
+reuse the connection. A BEAM process's `DOWN` does not by itself prove that a
+dirty NIF has released SQLite's connection mutex; a large SQLite builtin may
+finish its current work before cleanup completes. The adapter then restores the
+saved `query_only` setting and rolls back. If restoration fails, new operations
+refuse with `sqlite_connection_state_unavailable`; discard that connection.
+Catching the failure inside a transaction cannot commit or release its frame.

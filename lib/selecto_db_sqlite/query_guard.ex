@@ -34,7 +34,18 @@ defmodule SelectoDBSQLite.QueryGuard do
     connection = unwrap(connection)
 
     try do
-      QueryGuardOwner.release(connection, prior)
+      case QueryGuardOwner.release(connection, prior) do
+        :ok ->
+          :ok
+
+        error ->
+          SelectoDBSQLite.ConnectionOwner.invalidate(connection)
+          error
+      end
+    catch
+      kind, reason ->
+        SelectoDBSQLite.ConnectionOwner.invalidate(connection)
+        :erlang.raise(kind, reason, __STACKTRACE__)
     after
       SelectoDBSQLite.ConnectionOwner.release(connection)
     end

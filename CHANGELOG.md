@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Cancelled reads and stream steps finalize their native statements before
+  restoring the caller's read-only setting, rolling back and handing the
+  connection to another process. A failed restoration quarantines the
+  connection; a successful rollback alone does not make it reusable.
+
 - Normalize public read refusals to `%Selecto.Error{code, type, details}` and
   support opaque rollback reasons from the core transaction boundary. Native
   call sites use the core 0.6 `configure!/3` constructor; lazy read failures

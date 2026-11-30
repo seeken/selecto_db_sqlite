@@ -19,7 +19,7 @@ defmodule SelectoDBSQLite.QueryGuardOwner do
   def close(connection) do
     case :global.whereis_name({__MODULE__, connection}) do
       :undefined -> :ok
-      pid -> GenServer.stop(pid, :normal, :infinity)
+      pid -> GenServer.call(pid, :close, :infinity)
     end
   end
 
@@ -59,9 +59,28 @@ defmodule SelectoDBSQLite.QueryGuardOwner do
         _from,
         %{owner: %{pid: pid, depth: 1, prior: prior} = owner} = state
       ) do
-    Process.demonitor(owner.monitor, [:flush])
     result = QueryGuard.restore_native(state.connection, prior)
-    {:reply, result, handoff(%{state | owner: nil, broken: result != :ok})}
+
+    case result do
+      :ok ->
+        Process.demonitor(owner.monitor, [:flush])
+        {:reply, :ok, handoff(%{state | owner: nil})}
+
+      error ->
+        # Keep the saved setting until recovery can restore it. Dropping the
+        # snapshot here would make close/1 unable to repair query_only.
+        {:reply, error, %{state | broken: true}}
+    end
+  end
+
+  def handle_call(:close, _from, state) do
+    result =
+      if state.owner,
+        do: QueryGuard.restore_native(state.connection, state.owner.prior),
+        else: :ok
+
+    next = if result == :ok, do: %{state | owner: nil}, else: state
+    {:stop, :normal, result, next}
   end
 
   def handle_call({:release, _pid, _prior}, _from, state),
@@ -70,11 +89,12 @@ defmodule SelectoDBSQLite.QueryGuardOwner do
   @impl true
   def handle_info(
         {:DOWN, monitor, :process, pid, _reason},
-        %{owner: %{pid: pid, monitor: monitor} = owner} = state
+        %{owner: %{pid: pid, monitor: monitor}} = state
       ) do
-    Exqlite.Sqlite3.interrupt(state.connection)
-    result = QueryGuard.restore_native(state.connection, owner.prior)
-    {:noreply, handoff(%{state | owner: nil, broken: result != :ok})}
+    # ConnectionOwner holds the encompassing lease and monitors this same
+    # consumer. Its recovery interrupts once, then closes us synchronously.
+    # A second interrupt here could abort that recovery's PRAGMA restoration.
+    {:noreply, state}
   end
 
   def handle_info(_, state), do: {:noreply, state}

@@ -73,9 +73,10 @@ defmodule SelectoDBSQLite.RowStream do
       end,
       fn {statement, deadline, _prior} = state ->
         remaining = max(deadline - System.monotonic_time(:millisecond), 0)
-        task = Task.async(fn -> Adapter.step(connection, statement) end)
 
-        case Task.yield(task, remaining) do
+        case SelectoDBSQLite.ConnectionOwner.task(connection, statement, remaining, fn ->
+               Adapter.step(connection, statement)
+             end) do
           {:ok, {:row, row}} ->
             {[row], state}
 
@@ -86,15 +87,13 @@ defmodule SelectoDBSQLite.RowStream do
             raise_error(reason)
 
           nil ->
-            Exqlite.Sqlite3.interrupt(connection)
-            Task.shutdown(task)
-
             raise Selecto.Error, Selecto.Error.timeout_error("SQLite stream timed out")
         end
       end,
       fn {statement, _deadline, prior} ->
         try do
           Exqlite.Sqlite3.release(connection, statement)
+          SelectoDBSQLite.ConnectionOwner.forget_statement(connection, statement)
         after
           case SelectoDBSQLite.QueryGuard.restore(connection, prior) do
             :ok ->

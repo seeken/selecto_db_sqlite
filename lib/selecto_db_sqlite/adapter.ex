@@ -1342,6 +1342,7 @@ defmodule SelectoDBSQLite.Adapter do
           end
         after
           Exqlite.Sqlite3.release(connection, statement)
+          SelectoDBSQLite.ConnectionOwner.forget_statement(connection, statement)
         end
 
       {:error, _} = error ->
@@ -1548,16 +1549,11 @@ defmodule SelectoDBSQLite.Adapter do
   defp normalize_param(value), do: value
 
   defp fetch_all(db, statement, timeout) do
-    task = Task.async(fn -> fetch_rows(db, statement, []) end)
-
-    case Task.yield(task, timeout) do
-      {:ok, result} ->
-        result
-
-      nil ->
-        _ = Exqlite.Sqlite3.interrupt(db)
-        _ = Task.shutdown(task)
-        {:error, :timeout}
+    case SelectoDBSQLite.ConnectionOwner.task(db, statement, timeout, fn ->
+           fetch_rows(db, statement, [])
+         end) do
+      {:ok, result} -> result
+      nil -> {:error, :timeout}
     end
   end
 

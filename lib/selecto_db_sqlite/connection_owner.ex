@@ -22,6 +22,43 @@ defmodule SelectoDBSQLite.ConnectionOwner do
   end
 
   def release(connection), do: call(connection, {:release, self()})
+  def invalidate(connection), do: call(connection, {:invalidate, self()})
+
+  def forget_statement(connection, statement),
+    do: call(connection, {:forget_statement, self(), statement})
+
+  def task(connection, statement, timeout, operation) do
+    # The worker cannot enter its NIF until its lease owns both the process
+    # and the statement that must be finalized if the caller is killed.
+    task =
+      Task.async(fn ->
+        receive do
+          :run -> operation.()
+        end
+      end)
+
+    try do
+      :ok = call(connection, {:watch_task, self(), task.pid, statement})
+      send(task.pid, :run)
+
+      case Task.yield(task, timeout) do
+        {:ok, _} = result ->
+          result
+
+        nil ->
+          Exqlite.Sqlite3.interrupt(connection)
+          Task.shutdown(task)
+          nil
+      end
+    after
+      if Process.alive?(task.pid) do
+        Exqlite.Sqlite3.interrupt(connection)
+        Task.shutdown(task, :brutal_kill)
+      end
+
+      call(connection, {:unwatch_task, self(), task.pid})
+    end
+  end
 
   def statement(connection, sql, operation) do
     run(connection, fn ->
@@ -78,6 +115,37 @@ defmodule SelectoDBSQLite.ConnectionOwner do
   def handle_call({:statement, pid, sql}, _from, %{owner: %{pid: pid} = owner} = state),
     do: {:reply, :ok, %{state | owner: track_boundary(owner, sql)}}
 
+  def handle_call(
+        {:watch_task, pid, task, statement},
+        _from,
+        %{owner: %{pid: pid} = owner} = state
+      ),
+      do:
+        {:reply, :ok,
+         %{
+           state
+           | owner: %{owner | task: task, statements: MapSet.put(owner.statements, statement)}
+         }}
+
+  def handle_call(
+        {:unwatch_task, pid, task},
+        _from,
+        %{owner: %{pid: pid, task: task} = owner} = state
+      ),
+      do: {:reply, :ok, %{state | owner: %{owner | task: nil}}}
+
+  def handle_call(
+        {:forget_statement, pid, statement},
+        _from,
+        %{owner: %{pid: pid} = owner} = state
+      ),
+      do:
+        {:reply, :ok,
+         %{state | owner: %{owner | statements: MapSet.delete(owner.statements, statement)}}}
+
+  def handle_call({:invalidate, pid}, _from, %{owner: %{pid: pid}} = state),
+    do: {:reply, :ok, %{state | broken: true}}
+
   def handle_call(_message, _from, state),
     do: {:reply, {:error, :sqlite_connection_owner_mismatch}, state}
 
@@ -104,8 +172,26 @@ defmodule SelectoDBSQLite.ConnectionOwner do
   defp grant(state, pid),
     do: %{
       state
-      | owner: %{pid: pid, monitor: Process.monitor(pid), depth: 1, begun: false, savepoints: []}
+      | owner: %{
+          pid: pid,
+          monitor: Process.monitor(pid),
+          depth: 1,
+          begun: false,
+          savepoints: [],
+          task: nil,
+          statements: MapSet.new()
+        }
     }
+
+  defp maybe_handoff(
+         %{broken: true, owner: %{depth: 0, begun: begun, savepoints: savepoints} = owner} = state
+       )
+       when begun or savepoints != [] do
+    # An invalidated callback cannot COMMIT or RELEASE after catching its read
+    # failure. Unwind the live frame here without granting any new operation.
+    Process.demonitor(owner.monitor, [:flush])
+    handoff(recover(state))
+  end
 
   defp maybe_handoff(%{owner: %{depth: 0, begun: false, savepoints: []} = owner} = state) do
     Process.demonitor(owner.monitor, [:flush])
@@ -139,12 +225,35 @@ defmodule SelectoDBSQLite.ConnectionOwner do
 
   defp recover(state) do
     Exqlite.Sqlite3.interrupt(state.connection)
+    await_task(state.owner.task)
+
+    # DOWN is a BEAM lifecycle event, not a native-resource barrier. Release
+    # every statement explicitly; the subsequent guarded native calls wait
+    # for the connection mutex and any deferred finalization before handoff.
+    releases = Enum.map(state.owner.statements, &Exqlite.Sqlite3.release(state.connection, &1))
+    released = Enum.all?(releases, &(&1 == :ok))
+
     # Restore a dead reader's query_only state before rolling back or handing
     # the connection to a writer. Both coordinators monitor the same caller.
-    SelectoDBSQLite.QueryGuard.close(state.connection)
+    guard_result = SelectoDBSQLite.QueryGuard.close(state.connection)
     result = Exqlite.Sqlite3.execute(state.connection, "ROLLBACK")
-    healthy = result == :ok or result == {:error, "cannot rollback - no transaction is active"}
+
+    healthy =
+      released and guard_result == :ok and
+        (result == :ok or result == {:error, "cannot rollback - no transaction is active"})
+
     %{state | owner: nil, broken: not healthy}
+  end
+
+  defp await_task(nil), do: :ok
+
+  defp await_task(task) do
+    monitor = Process.monitor(task)
+    Process.exit(task, :kill)
+
+    receive do
+      {:DOWN, ^monitor, :process, ^task, _reason} -> :ok
+    end
   end
 
   # Track successful transaction control routed through the adapter. Preserve
