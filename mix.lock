@@ -1,5 +1,5 @@
 %{
-  "selecto": {:git, "https://github.com/seeken/selecto.git", "8cf1891a33905d51e89776ccadef0ffb62253b22", [ref: "8cf1891a33905d51e89776ccadef0ffb62253b22"]},
+  "selecto": {:git, "https://github.com/seeken/selecto.git", "0455d3070124333448f41961fc42a219aa828728", [ref: "0455d3070124333448f41961fc42a219aa828728"]},
   "cc_precompiler": {:hex, :cc_precompiler, "0.1.11", "8c844d0b9fb98a3edea067f94f616b3f6b29b959b6b3bf25fee94ffe34364768", [:mix], [{:elixir_make, "~> 0.7", [hex: :elixir_make, repo: "hexpm", optional: false]}], "hexpm", "3427232caf0835f94680e5bcf082408a70b48ad68a5f5c0b02a3bea9f3a075b9"},
   "certifi": {:hex, :certifi, "2.15.0", "0e6e882fcdaaa0a5a9f2b3db55b1394dba07e8d6d9bcad08318fb604c6839712", [:rebar3], [], "hexpm", "b147ed22ce71d72eafdad94f055165c1c182f61a2ff49df28bcc71d1d5b94a60"},
   "combine": {:hex, :combine, "0.10.0", "eff8224eeb56498a2af13011d142c5e7997a80c8f5b97c499f84c841032e429f", [:mix], [], "hexpm", "1b1dbc1790073076580d0d1d64e42eae2366583e7aecd455d1215b0d16f2451b"},
