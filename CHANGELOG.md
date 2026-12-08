@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- SQLite: documented that a `:decimal` field over a `TEXT`, `VARCHAR` or untyped column compares
+  as text. Declare the column `DECIMAL` or `NUMERIC`. No behaviour changed.
+
 - Cancelled reads and stream steps finalize their native statements before
   restoring the caller's read-only setting, rolling back and handing the
   connection to another process. A failed restoration quarantines the

@@ -228,6 +228,34 @@ and subselect outputs are refused.
 The connected `rollup` capability requires CTE support (SQLite 3.8.3+); it describes
 this adapter lowering, not native SQLite ROLLUP syntax.
 
+### Decimals on SQLite
+
+SQLite has no exact decimal type. How Selecto compares a `:decimal` field depends on how the
+column is declared.
+
+**Declare the column `DECIMAL` or `NUMERIC`.** SQLite then compares, sorts and groups by
+value. This is right for ordinary prices and quantities. SQLite rounds a value of more than
+about 15 significant digits when it stores it, so longer values lose digits.
+
+**A `:decimal` field over a `TEXT`, `VARCHAR` or untyped column is compared, sorted and grouped
+as text.** `price > 9.5` misses `10.00`, and `price <= 500` matches `1000`. The same applies
+to MIN, MAX, IN, BETWEEN and ordering. Don't use a range on such a field in a required
+filter, a policy or a write filter, because the limit is applied as text.
+
+**Don't use a `:decimal` for a tenant key, an owner or another access limit.** Use an integer
+or a string field.
+
+If the column must stay text, add a computed field and use it for filters, sorting, MAX and
+range limits:
+
+```elixir
+price_value: %{type: :decimal,
+  computed: %{kind: :expression, expression: ["cast", ["field", "price"], "decimal"]}}
+```
+
+It is not exact past about 15 digits, and text that is not a number counts as 0. So a row
+holding `abc` would pass a `<= 500` limit.
+
 ## SQLite Pragmas
 
 Configure SQLite behavior with pragmas:
