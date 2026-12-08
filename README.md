@@ -230,17 +230,33 @@ this adapter lowering, not native SQLite ROLLUP syntax.
 
 ### Decimals on SQLite
 
-SQLite has no exact decimal type. How Selecto compares a `:decimal` field depends on how the
-column is declared.
+SQLite has no exact decimal type. How Selecto compares and reads a `:decimal` field depends on
+how the column is declared.
 
 **Declare the column `DECIMAL` or `NUMERIC`.** SQLite then compares, sorts and groups by
-value. This is right for ordinary prices and quantities. SQLite rounds a value of more than
-about 15 significant digits when it stores it, so longer values lose digits.
+value, so `9.00` equals `9` and `10.00` sorts after `9.5`. This is right for ordinary prices
+and quantities. SQLite stores a whole number that fits in 64 bits exactly. It stores any other
+value as a REAL, a binary float that holds about 15 significant digits, so a longer value
+loses its last digits, and two values that differ only there compare as equal.
 
-**A `:decimal` field over a `TEXT`, `VARCHAR` or untyped column is compared, sorted and grouped
-as text.** `price > 9.5` misses `10.00`, and `price <= 500` matches `1000`. The same applies
-to MIN, MAX, IN, BETWEEN and ordering. Don't use a range on such a field in a required
-filter, a policy or a write filter, because the limit is applied as text.
+Reading such a field returns what SQLite stored, an integer or a float, not a `Decimal`.
+`9.00` reads back as `9` and `1.10` as `1.1`, so the scale is lost, and `0.1` reads as the
+float `0.1`. Nothing is refused.
+
+**A `:decimal` field over a `TEXT` or `VARCHAR` column is compared, sorted and grouped as
+text.** `price > 9.5` misses `10.00`, and `price <= 500` matches `1000`. `9.00` does not equal
+`9`, and `10.00` and `10.0` are different groups. The same applies to MIN, MAX, IN, BETWEEN
+and ordering. Reading the field returns the stored text, such as `"9.00"`.
+
+**An untyped column holds each value as it was written.** Selecto writes a `Decimal` as text,
+so values written through Selecto compare, sort and group as text, as above. A value written
+as a number stays a number: numbers sort by value among themselves, but every number sorts
+before every text value. A number is never equal to a `:decimal` filter value and is always
+less than one, so `price > 9.5` misses a stored `10`, `price <= 500` matches a stored `1000`,
+and an IN list never matches it. The number `10` and the text `10` are different groups.
+
+Don't use a range on a `:decimal` field over a `TEXT`, `VARCHAR` or untyped column in a
+required filter, a policy or a write filter, because the limit is not applied by value.
 
 **Don't use a `:decimal` for a tenant key, an owner or another access limit.** Use an integer
 or a string field.
@@ -253,8 +269,8 @@ price_value: %{type: :decimal,
   computed: %{kind: :expression, expression: ["cast", ["field", "price"], "decimal"]}}
 ```
 
-It is not exact past about 15 digits, and text that is not a number counts as 0. So a row
-holding `abc` would pass a `<= 500` limit.
+It has the same REAL limit of about 15 significant digits, and text that is not a number
+counts as 0. So a row holding `abc` would pass a `<= 500` limit.
 
 ## SQLite Pragmas
 

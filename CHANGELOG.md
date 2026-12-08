@@ -2,8 +2,10 @@
 
 ## Unreleased
 
-- SQLite: documented that a `:decimal` field over a `TEXT`, `VARCHAR` or untyped column compares
-  as text. Declare the column `DECIMAL` or `NUMERIC`. No behaviour changed.
+- SQLite: documented that a `:decimal` field over a `TEXT` or `VARCHAR` column compares as
+  text, that an untyped column compares each value by how it was stored, and that a
+  `DECIMAL` or `NUMERIC` column reads back as an integer or float. Declare the column
+  `DECIMAL` or `NUMERIC`. No behaviour changed.
 
 - Cancelled reads and stream steps finalize their native statements before
   restoring the caller's read-only setting, rolling back and handing the
