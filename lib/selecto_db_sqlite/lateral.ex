@@ -432,8 +432,10 @@ defmodule SelectoDBSQLite.Lateral do
   # Ordinary core ORDER BY defaults to ASC NULLS FIRST.
   defp window_order(child, field), do: {window_field(child, field), "asc nulls first"}
 
+  # The window builder quotes each part of a column this lowering names; the
+  # mark tells it the reference is the lowering's own, not a caller's text.
   defp window_field(child, field),
-    do: ref("selecto_root", physical(child, field)) |> IO.iodata_to_binary()
+    do: Selecto.Window.column_reference("selecto_root", physical(child, field))
 
   defp unused_alias(names, index) do
     name = "__selecto_lateral_" <> Integer.to_string(index)
