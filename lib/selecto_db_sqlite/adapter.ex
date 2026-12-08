@@ -266,10 +266,16 @@ defmodule SelectoDBSQLite.Adapter do
   end
 
   @impl true
-  def quote_identifier(identifier) do
-    escaped = identifier |> to_string() |> String.replace("\"", "\"\"")
-    "\"#{escaped}\""
+  def quote_identifier(identifier) when is_binary(identifier) do
+    # Runs for every quoted name of every compile: copy once when there is no
+    # quote to double.
+    case :binary.match(identifier, "\"") do
+      :nomatch -> <<?", identifier::binary, ?">>
+      _found -> <<?", :binary.replace(identifier, "\"", "\"\"", [:global])::binary, ?">>
+    end
   end
+
+  def quote_identifier(identifier), do: identifier |> to_string() |> quote_identifier()
 
   @impl true
   def format_datetime(expression, format) do
