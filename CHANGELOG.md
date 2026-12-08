@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Writes classify a CHECK constraint failure as `:native_constraint_violation`
+  with category `:check_violation` (column `nil`), like unique, not-null and
+  foreign-key failures. Before, a CHECK failure on a write was an unclassified
+  `:execution_failed` adapter failure. Scalar commands, batches and graph rows
+  share the one classification. exqlite does not expose SQLite's extended
+  result code, so the category comes from the fixed prefix SQLite writes for
+  it, anchored at the start of the message; bound values never appear in it.
+
 - SQLite: documented that a `:decimal` field over a `TEXT` or `VARCHAR` column compares as
   text, that an untyped column compares each value by how it was stored, and that a
   `DECIMAL` or `NUMERIC` column reads back as an integer or float. Declare the column

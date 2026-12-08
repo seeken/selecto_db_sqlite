@@ -127,7 +127,6 @@ defmodule SelectoDBSQLite.Adapter do
       cond do
         String.starts_with?(message, "selecto_json_contains:") -> :json_containment_resource_limit
         category = sqlite_constraint_category(message) -> category
-        String.starts_with?(message, "CHECK constraint failed") -> :check_violation
         true -> :database_error
       end
 
@@ -1218,14 +1217,25 @@ defmodule SelectoDBSQLite.Adapter do
             adapter: :sqlite,
             write_stage: type,
             category: category,
-            column: sqlite_constraint_column(message),
+            column:
+              if(category == :check_violation, do: nil, else: sqlite_constraint_column(message)),
             recoverable?: true
           }
         )
     end
   end
 
+  # exqlite reports only sqlite3_errmsg() text, not the extended result code
+  # (SQLITE_CONSTRAINT_CHECK and friends), so a constraint is classified by the
+  # fixed prefix SQLite itself writes for that result code, anchored at the
+  # start of the message. SQLite builds these messages from the constraint,
+  # table and column names in the schema; it never interpolates a bound value
+  # into them, and every value this adapter writes is bound. A caller value
+  # therefore cannot produce or alter the prefix. Only schema-authored text
+  # (a trigger's RAISE message or a user function's error) could imitate it.
   defp sqlite_constraint_category("UNIQUE constraint failed:" <> _rest), do: :unique_violation
+  defp sqlite_constraint_category("CHECK constraint failed"), do: :check_violation
+  defp sqlite_constraint_category("CHECK constraint failed:" <> _rest), do: :check_violation
 
   defp sqlite_constraint_category("FOREIGN KEY constraint failed" <> _rest),
     do: :foreign_key_violation
