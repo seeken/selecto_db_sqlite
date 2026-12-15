@@ -398,7 +398,7 @@ defmodule SelectoDBSQLite.LateralTest do
       |> Selecto.order_by(["id"])
 
     assert rows(q) == [[1, 101], [2, 103], [3, 105]]
-    assert elem(Selecto.to_sql(q), 1) == [1, "open", 0, 1, 3, 1]
+    assert elem(Selecto.to_sql(q), 1) == [1, "open", "open", 0, 1, 3, 1]
     assert q.domain == authored
   end
 
@@ -446,7 +446,7 @@ defmodule SelectoDBSQLite.LateralTest do
     assert rows(q) == [[1, nil]]
     {statement, params} = Selecto.to_sql(q)
     refute statement =~ "open'); --?"
-    assert params == ["open'); --?", 1, 0, 1, 1]
+    assert params == ["open'); --?", "open'); --?", 1, 0, 1, 1]
     assert base.domain == authored
     assert base.set.selected == []
     assert base.set.required_filters == [{"state", "open'); --?"}, {"tenant_id", 1}]

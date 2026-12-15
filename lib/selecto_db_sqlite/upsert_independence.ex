@@ -109,7 +109,10 @@ defmodule SelectoDBSQLite.UpsertIndependence do
   defp selected_row_disjoint(connection, entry, command, opts) do
     QueryGuard.run(connection, fn ->
       with {:ok, predicate} <-
-             WriteCompiler.compile_predicate(command.predicate, context: context(entry, opts)),
+             WriteCompiler.compile_predicate(
+               command.predicate,
+               WriteCompiler.predicate_opts(command, context: context(entry, opts))
+             ),
            {:ok, %{rows: rows}} <-
              Adapter.execute(
                connection,
@@ -165,6 +168,7 @@ defmodule SelectoDBSQLite.UpsertIndependence do
           end),
         metadata: %{
           field_types: entry.types,
+          tenant_fields: Map.get(command.metadata, :tenant_fields, []),
           insert_admission: %{
             storage_backend: :sqlite,
             predicate: {:and, available ++ [predicate]}

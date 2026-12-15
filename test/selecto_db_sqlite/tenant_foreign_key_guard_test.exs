@@ -9,7 +9,9 @@ defmodule SelectoDBSQLite.TenantForeignKeyGuardTest do
     relation: :projects,
     target_field: :id,
     tenant_field: :tenant_id,
-    tenant_value: 7
+    tenant_value: 7,
+    # The domain types this tenant column as an integer (core publishes it).
+    tenant_exact: false
   }
 
   setup do

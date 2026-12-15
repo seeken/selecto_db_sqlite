@@ -14,7 +14,10 @@ defmodule SelectoDBSQLite.InsertAdmission do
          {:ok, fields} <- predicate_fields(predicate),
          {:ok, candidate} <- candidate_columns(command, fields, schema, opts),
          {:ok, guard} <-
-           WriteCompiler.compile_predicate(predicate, context: Keyword.get(opts, :context, %{})),
+           WriteCompiler.compile_predicate(
+             predicate,
+             WriteCompiler.predicate_opts(command, context: Keyword.get(opts, :context, %{}))
+           ),
          sql =
            "SELECT CASE WHEN (#{guard.text}) THEN 1 ELSE 0 END FROM (SELECT #{candidate.sql}) AS selecto_candidate",
          {:ok, %{rows: [[allowed]]}} <-

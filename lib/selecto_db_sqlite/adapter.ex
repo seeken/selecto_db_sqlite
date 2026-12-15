@@ -340,6 +340,14 @@ defmodule SelectoDBSQLite.Adapter do
   def supports?(:uuid_text_storage), do: true
   def supports?(:schema_introspection), do: true
   def supports?(:query_analysis), do: true
+  # Tenant and site text compares by its bytes, not under a column's COLLATE
+  # NOCASE or RTRIM. A core without the SQLite form would compile MySQL's, so
+  # the feature is declared only with a core that has it.
+  def supports?(:exact_tenant_compare) do
+    Code.ensure_loaded?(Selecto.Builder.ExactCompare) and
+      function_exported?(Selecto.Builder.ExactCompare, :dialect_mode, 2)
+  end
+
   def supports?(_feature), do: false
 
   @impl Selecto.DB.WriteAdapter
@@ -660,8 +668,9 @@ defmodule SelectoDBSQLite.Adapter do
            ),
          {:ok, child_scope} <- compile_candidate_scope(request.scope_predicate, request.context),
          {:ok, predicate} <-
-           WriteCompiler.compile_predicate(request.parent_command.predicate,
-             context: request.context
+           WriteCompiler.compile_predicate(
+             request.parent_command.predicate,
+             WriteCompiler.predicate_opts(request.parent_command, context: request.context)
            ),
          parent_query =
            "SELECT #{quote_identifier(request.parent_key)} FROM " <>
@@ -723,7 +732,11 @@ defmodule SelectoDBSQLite.Adapter do
              child_schema,
              opts
            ),
-         {:ok, predicate} <- WriteCompiler.compile_predicate(parent.predicate, context: context),
+         {:ok, predicate} <-
+           WriteCompiler.compile_predicate(
+             parent.predicate,
+             WriteCompiler.predicate_opts(parent, context: context)
+           ),
          query =
            "SELECT #{quote_identifier(parent_key)} FROM #{quote_relation(parent.relation)} WHERE #{predicate.text}",
          {:ok, result} <- execute(connection, query, predicate.params, opts),
@@ -1054,7 +1067,12 @@ defmodule SelectoDBSQLite.Adapter do
                SelectoDBSQLite.PostImage.returning(
                  statement,
                  command,
-                 &WriteCompiler.compile_predicate(&1, context: Keyword.get(opts, :context, %{}))
+                 &WriteCompiler.compile_predicate(
+                   &1,
+                   WriteCompiler.predicate_opts(command,
+                     context: Keyword.get(opts, :context, %{})
+                   )
+                 )
                ),
              {:ok, result} <- execute(connection, checked.text, checked.params, opts) do
           SelectoDBSQLite.PostImage.verify(result, command)

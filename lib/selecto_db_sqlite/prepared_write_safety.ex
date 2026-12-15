@@ -238,7 +238,7 @@ defmodule SelectoDBSQLite.PreparedWriteSafety do
       end)
 
     with true <- Enum.all?(pairs, fn {from, to} -> is_binary(from) and is_binary(to) end),
-         {:ok, predicate} <- delete_scope(command.predicate, opts),
+         {:ok, predicate} <- delete_scope(command, opts),
          join <-
            Enum.map_join(pairs, " AND ", fn {from, to} ->
              "p." <> Adapter.quote_identifier(to) <> " = c." <> Adapter.quote_identifier(from)
@@ -258,13 +258,15 @@ defmodule SelectoDBSQLite.PreparedWriteSafety do
 
   # Generated cleanup selectors are not yet materialized. Global absence is
   # stronger than any later selected scope and remains valid without child writes.
-  defp delete_scope(nil, _opts), do: {:ok, %{text: "1", params: []}}
+  defp delete_scope(%Command{predicate: nil}, _opts), do: {:ok, %{text: "1", params: []}}
 
-  defp delete_scope(predicate, opts),
+  defp delete_scope(%Command{predicate: predicate} = command, opts),
     do:
       WriteCompiler.compile_predicate(
         predicate,
-        Keyword.put(opts, :predicate_relation_alias, "p")
+        command
+        |> WriteCompiler.predicate_opts(opts)
+        |> Keyword.put(:predicate_relation_alias, "p")
       )
 
   defp main_table(relation) do

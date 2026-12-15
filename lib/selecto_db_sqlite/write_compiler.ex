@@ -71,7 +71,7 @@ defmodule SelectoDBSQLite.WriteCompiler do
            "INSERT INTO #{quote_relation(command.relation)} (#{Enum.join(columns, ", ")}) " <>
              values_clause <>
              " ON CONFLICT (#{conflict_target}) #{compile_conflict_action(update_assignments)}" <>
-             returning,
+             conflict_scope(update_assignments, command.metadata, opts) <> returning,
          params: params ++ guards.params
        }}
     end
@@ -112,6 +112,8 @@ defmodule SelectoDBSQLite.WriteCompiler do
     do: {:error, Error.new(:missing_predicate, "delete requires a portable predicate")}
 
   defp compile_delete(command, opts) do
+    opts = with_field_types(opts, command.metadata)
+
     with {:ok, predicate} <- compile_predicate(command.predicate, opts, 0),
          {:ok, returning} <- compile_returning(command.returning) do
       {:ok,
@@ -141,24 +143,32 @@ defmodule SelectoDBSQLite.WriteCompiler do
   def compile_predicate({:in, {:field, field}, values}, opts, offset)
       when is_list(values) and values != [] do
     values
-    |> Enum.reduce_while({:ok, [], [], offset}, fn value, {:ok, texts, params, next} ->
+    |> Enum.reduce_while({:ok, [], offset}, fn value, {:ok, compiled, next} ->
       case compile_value(value, opts, next) do
-        {:ok, compiled} ->
-          {:cont,
-           {:ok, [compiled.text | texts], params ++ compiled.params,
-            next + length(compiled.params)}}
-
-        {:error, _} = error ->
-          {:halt, error}
+        {:ok, item} -> {:cont, {:ok, [item | compiled], next + length(item.params)}}
+        {:error, _} = error -> {:halt, error}
       end
     end)
     |> case do
-      {:ok, texts, params, _next} ->
-        {:ok,
-         %{
-           text: "#{quote_field(field, opts)} IN (#{texts |> Enum.reverse() |> Enum.join(", ")})",
-           params: params
-         }}
+      {:ok, compiled, _next} ->
+        column = quote_field(field, opts)
+        compiled = Enum.reverse(compiled)
+
+        if exact_field?(field, opts) do
+          equalities = Enum.map(compiled, &exact_equality(column, &1))
+
+          {:ok,
+           %{
+             text: "(" <> Enum.map_join(equalities, " OR ", & &1.text) <> ")",
+             params: Enum.flat_map(equalities, & &1.params)
+           }}
+        else
+          {:ok,
+           %{
+             text: "#{column} IN (#{Enum.map_join(compiled, ", ", & &1.text)})",
+             params: Enum.flat_map(compiled, & &1.params)
+           }}
+        end
 
       error ->
         error
@@ -169,12 +179,15 @@ defmodule SelectoDBSQLite.WriteCompiler do
       when operator in [:eq, :neq, :gt, :gte, :lt, :lte] do
     with {:ok, compiled} <- compile_value(value, opts, offset) do
       operator_text = %{eq: "=", neq: "!=", gt: ">", gte: ">=", lt: "<", lte: "<="}[operator]
+      column = quote_field(field, opts)
 
-      {:ok,
-       %{
-         text: "#{quote_field(field, opts)} #{operator_text} #{compiled.text}",
-         params: compiled.params
-       }}
+      if operator in [:eq, :neq] and
+           (exact_field?(field, opts) or exact_value_field?(value, opts)) do
+        exact = exact_equality(column, compiled)
+        {:ok, if(operator == :eq, do: exact, else: %{exact | text: "NOT " <> exact.text})}
+      else
+        {:ok, %{text: "#{column} #{operator_text} #{compiled.text}", params: compiled.params}}
+      end
     end
   end
 
@@ -297,7 +310,11 @@ defmodule SelectoDBSQLite.WriteCompiler do
         {:ok, nil}
 
       {{:ok, tenant_field}, tenant_value} when not is_nil(tenant_value) ->
-        if valid_ref?(tenant_field), do: {:ok, {tenant_field, tenant_value}}, else: :error
+        exact? = Map.get(guard, :tenant_exact, true) != false
+
+        if valid_ref?(tenant_field),
+          do: {:ok, {tenant_field, tenant_value, exact?}},
+          else: :error
 
       _invalid ->
         :error
@@ -309,12 +326,22 @@ defmodule SelectoDBSQLite.WriteCompiler do
        "#{quote_identifier(target_field)} = ?)", [value]}
   end
 
-  defp foreign_key_guard_text(relation, target_field, value, {tenant_field, tenant}) do
+  # The parent's tenant column compares by its stored bytes unless the domain
+  # types it as a value that compares exactly already (`tenant_exact: false`),
+  # so a tenant 't1' guard never admits a parent of 'T1' or 't1 '.
+  defp foreign_key_guard_text(relation, target_field, value, {tenant_field, tenant, exact?}) do
     alias_name = quote_identifier("selecto_fk_parent")
+    column = "#{alias_name}.#{quote_identifier(tenant_field)}"
+    bound = %{text: "?", params: [tenant]}
+
+    scope =
+      if exact?,
+        do: exact_equality(column, bound),
+        else: %{bound | text: "#{column} = ?"}
 
     {"EXISTS (SELECT 1 FROM #{quote_relation(relation)} AS #{alias_name} " <>
        "WHERE #{alias_name}.#{quote_identifier(target_field)} = ? " <>
-       "AND #{alias_name}.#{quote_identifier(tenant_field)} = ?)", [value, tenant]}
+       "AND #{scope.text})", [value | scope.params]}
   end
 
   defp compile_predicate_list([], _separator, _opts, _offset),
@@ -409,6 +436,27 @@ defmodule SelectoDBSQLite.WriteCompiler do
     "DO UPDATE SET " <> set
   end
 
+  # A unique index on a COLLATE NOCASE or RTRIM tenant column makes 'T1'
+  # conflict with the row of 't1'. The update then belongs to another tenant,
+  # so it applies only when the stored tenant is exactly the submitted one;
+  # otherwise no row is affected.
+  defp conflict_scope([], _metadata, _opts), do: ""
+
+  defp conflict_scope(_update_assignments, metadata, opts) do
+    metadata
+    |> Map.get(:conflict_target, [])
+    |> Enum.filter(&exact_field?(&1, opts))
+    |> Enum.map(fn field ->
+      column = quote_identifier(field)
+      # An unqualified column of DO UPDATE is the stored row's.
+      exact_bytes(column) <> " = " <> exact_bytes("EXCLUDED." <> column)
+    end)
+    |> case do
+      [] -> ""
+      conditions -> " WHERE " <> Enum.join(conditions, " AND ")
+    end
+  end
+
   defp require_assignments([], operation),
     do: {:error, Error.new(:invalid_command, "#{operation} requires at least one assignment")}
 
@@ -427,8 +475,62 @@ defmodule SelectoDBSQLite.WriteCompiler do
       Map.get(metadata, :field_types, %{})
       |> Map.new(fn {field, type} -> {to_string(field), type} end)
 
-    Keyword.put(opts, :mutation_field_types, types)
+    # Tenant and site columns (`metadata.tenant_fields`) compare exactly unless
+    # the domain types them as a value that already does (integer, decimal).
+    exact =
+      metadata
+      |> Map.get(:tenant_fields, [])
+      |> List.wrap()
+      |> Enum.map(&to_string/1)
+      |> Enum.filter(&(Selecto.Builder.ExactCompare.type_mode(Map.get(types, &1)) != false))
+
+    opts
+    |> Keyword.put(:mutation_field_types, types)
+    |> Keyword.put(:exact_fields, exact)
   end
+
+  @doc false
+  # The predicate options a compiled command uses, for checks that evaluate
+  # its predicate outside the statement.
+  def predicate_opts(%Command{metadata: metadata}, opts), do: with_field_types(opts, metadata)
+
+  defp exact_field?(field, opts), do: to_string(field) in Keyword.get(opts, :exact_fields, [])
+
+  defp exact_value_field?({:field, field}, opts), do: exact_field?(field, opts)
+  defp exact_value_field?(_value, _opts), do: false
+
+  # `column = value` decided on the stored value, whatever the column's
+  # COLLATE clause (the read side's form is Selecto.Builder.ExactCompare's
+  # `:sqlite` mode). The native comparison stays first for the index.
+  defp exact_equality(column, value) do
+    {text, params} = exact_operand(column, value)
+
+    %{
+      text: "(#{column} = #{value.text} AND #{exact_bytes(column)} = #{text})",
+      params: value.params ++ params
+    }
+  end
+
+  defp exact_operand(_column, %{text: "?", params: [value]}) when is_binary(value),
+    do: {"CAST(? AS BLOB)", [value]}
+
+  # An integer compares as a number with a number and by its digits with text.
+  defp exact_operand(column, %{text: "?", params: [value]}) when is_integer(value),
+    do:
+      {"CASE WHEN typeof(#{column}) = 'text' THEN CAST(CAST(? AS TEXT) AS BLOB) ELSE ? END",
+       [value, value]}
+
+  defp exact_operand(_column, %{text: "?", params: params}), do: {"?", params}
+
+  defp exact_operand(_column, %{text: text, params: params}),
+    do: {exact_bytes(text), params ++ params ++ params}
+
+  # Text as its bytes and everything else as it is. CASE has no affinity, so
+  # numeric keys stay numeric.
+  defp exact_bytes(expression),
+    do:
+      "CASE WHEN typeof(#{expression}) = 'text' THEN CAST(#{expression} AS BLOB) " <>
+        "ELSE #{expression} END"
 
   defp cast_assignment(text, _field, _opts), do: text
 
