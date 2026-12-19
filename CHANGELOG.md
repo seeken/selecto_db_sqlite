@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- The lock file takes `decimal` 3.2.1, which fixes
+  [EEF-CVE-2026-137152](https://osv.dev/vulnerability/EEF-CVE-2026-137152): a long
+  text could stall the parser. A host's own lock file decides for the host, so
+  update `decimal` there too.
 - A number in a JSON path names an array element or an object key, whichever the
   value there has, in `json_text` computed values, JSON extraction and JSON path
   existence, as on PostgreSQL. Before, it named only an array element, so

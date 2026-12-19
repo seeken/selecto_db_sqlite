@@ -453,15 +453,111 @@ defmodule SelectoDBSQLite.NestedWriteTenantTest do
 
         # Beside a limit on the root's own, which the lines take on theirs.
         settled = limit(limited, limit, {"site_id", "acme"})
-        assert reached(db, settled, "update") == [1]
+        assert reached(db, settled, "update") == if(value == {:!=, "beta"}, do: [], else: [1])
         unsettled = limit(limited, limit, {"site_id", {:!=, "another"}})
         assert reached(db, unsettled, "update") == []
-        assert {:ok, _result} = limited |> Selecto.with_tenant("acme") |> update(%{"lines" => []})
       end
 
       # This one limits each child that has the column.
       limited = Selecto.Tenant.require_tenant_filter(engine, {"tenant_id", "acme"})
       assert reached(db, limited, "update") == [1, 2]
+    end
+
+    # The lines take the ids of the root's own column, which the host's limit on
+    # theirs has to allow.
+    test "the ids of the root's tenant have to lie within the limit", %{db: db} do
+      engine = declared(:site_id, :tenant_id) |> configure(db)
+
+      held = [
+        {"acme", &Selecto.with_tenant(&1, "acme")},
+        {"acme", &Selecto.Tenant.host_filter(&1, {"site_id", "acme"})},
+        {"acme", &Selecto.Tenant.require_tenant_filter(&1, {"site_id", "acme"})},
+        {:both, &Selecto.Tenant.host_filter(&1, {"site_id", {:in, ["acme", "beta"]}})}
+      ]
+
+      for {ids, hold} <- held,
+          limit <- [:host_filter, :require_tenant_filter, :mark_host_scope],
+          {value, allowed} <- [
+            {"acme", ["acme"]},
+            {{:in, ["acme", "beta"]}, ["acme", :both]},
+            {"beta", []},
+            {{:!=, "beta"}, []},
+            {{:>=, "acme"}, []}
+          ] do
+        reset_lines(db)
+
+        result =
+          engine |> hold.() |> limit(limit, {"tenant_id", value}) |> update(%{"lines" => []})
+
+        set_up = {ids, limit, value}
+
+        if ids in allowed do
+          assert {^set_up, {:ok, _result}} = {set_up, result}
+          left = if ids == "acme", do: [2, 3, 4], else: []
+          assert {set_up, line_ids(db)} == {set_up, left}
+        else
+          assert {^set_up, {:error, %{code: :unbound_child_tenant} = error}} = {set_up, result}
+          assert error.message =~ "declare tenant_id as the tenant of the root too"
+          assert {set_up, line_ids(db)} == {set_up, [1, 2, 3, 4]}
+        end
+      end
+    end
+
+    test "a required filter of the root's domain is refused alike", %{db: db} do
+      for root <- [:site_id, nil], value <- ["acme", {:!=, "beta"}] do
+        domain = :tenant_id |> declared(:tenant_id) |> put_in([:source, :tenant_field], root)
+        engine = domain |> Map.put(:required_filters, [{"tenant_id", value}]) |> configure(db)
+
+        for lines <- [[], %{"mode" => "delta", "delete" => [%{"id" => 3}]}] do
+          reset_lines(db)
+          assert {:error, %{code: :unbound_child_tenant}} = update(engine, %{"lines" => lines})
+          assert line_ids(db) == [1, 2, 3, 4]
+        end
+
+        # One that only describes the order refuses nothing.
+        engine = domain |> Map.put(:required_filters, [{"note", {:!=, "x"}}]) |> configure(db)
+        reset_lines(db)
+        assert {:ok, _result} = update(engine, %{"lines" => []})
+        assert line_ids(db) == []
+      end
+    end
+
+    test "a wider limit beside it keeps the narrower one or is refused", %{db: db} do
+      either = {:or, [{"tenant_id", "acme"}, {"note", "old"}]}
+
+      for root <- [:site_id, nil],
+          host <- [:host_filter, :mark_host_scope],
+          {wider, settles} <- [
+            {{"tenant_id", {:in, ["acme", "beta"]}}, true},
+            {{"tenant_id", {:!=, "zz"}}, false},
+            {either, false}
+          ],
+          by <- [:with_tenant, :require_tenant_filter, :option, :context] do
+        domain = :tenant_id |> declared(:tenant_id) |> put_in([:source, :tenant_field], root)
+        engine = domain |> configure(db) |> limit(host, {"tenant_id", "acme"})
+
+        {engine, opts} =
+          case by do
+            :with_tenant -> {Selecto.with_tenant(engine, %{required_filters: [wider]}), []}
+            :require_tenant_filter -> {Selecto.Tenant.require_tenant_filter(engine, wider), []}
+            :option -> {engine, [required_filters: [wider]]}
+            :context -> {engine, [context: %{required_filters: [wider]}]}
+          end
+
+        reset_lines(db)
+        result = update(engine, %{"lines" => []}, opts)
+        set_up = {root, host, wider, by}
+
+        # The option and the context take no list, and the filters of a root
+        # without a tenant do not reach the lines.
+        if settles and (by == :with_tenant or {by, root} == {:require_tenant_filter, :site_id}) do
+          assert {^set_up, {:ok, _result}} = {set_up, result}
+          assert {set_up, line_ids(db)} == {set_up, [3, 4]}
+        else
+          assert {^set_up, {:error, _error}} = {set_up, result}
+          assert {set_up, line_ids(db)} == {set_up, [1, 2, 3, 4]}
+        end
+      end
     end
   end
 

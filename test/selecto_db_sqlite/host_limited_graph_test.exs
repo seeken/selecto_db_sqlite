@@ -62,7 +62,7 @@ defmodule SelectoDBSQLite.HostLimitedGraphTest do
                  write(engine, write, lines)
 
         assert %{code: :unbound_child_tenant, path: ["lines"], fields: ["tenant_id"]} = details
-        assert message =~ "bind the tenant with Selecto.with_tenant/2"
+        assert message =~ "bind the tenant with Selecto.with_tenant(engine, %{tenant_id: id, "
         assert rows(db) == before
       end
 
@@ -91,6 +91,63 @@ defmodule SelectoDBSQLite.HostLimitedGraphTest do
       assert {:ok, _result} = write(engine, :update, [%{"id" => 1, "note" => "new"}], opts)
       assert [[1, _, _, "new"], [2, _, _, "old"], [3, _, _, "old"], [4, _, _, "old"]] = rows(db)
       sql(db, "UPDATE lines SET note = 'old'")
+    end
+  end
+
+  # The order names no tenant, so only its lines can be bound to the engine's.
+  test "an engine's tenant reaches the children of a root without one", %{db: db} do
+    domain = orders(lines(:tenant_id))
+    tenant = %{tenant_id: "acme", tenant_field: :tenant_id}
+    bound = db |> engine(domain) |> Selecto.with_tenant(tenant)
+
+    update =
+      &(domain
+        |> SelectoUpdato.new()
+        |> SelectoUpdato.update(%{"note" => "seen", "lines" => &1})
+        |> SelectoUpdato.filter({"id", 1})
+        |> SelectoUpdato.execute(bound))
+
+    for lines <- Enum.drop(@children, 5),
+        do: assert({:error, %{type: :cardinality_mismatch}} = update.(lines))
+
+    assert {:ok, _result} = update.([])
+    assert [[2 | _], [3 | _], [4 | _]] = rows(db)
+
+    other = Selecto.Tenant.host_filter(bound, {"tenant_id", "other"})
+    write = domain |> SelectoUpdato.new() |> SelectoUpdato.update(%{"note" => "x", "lines" => []})
+
+    assert {:error, %{code: :unbound_child_tenant}} =
+             write |> SelectoUpdato.filter({"id", 1}) |> SelectoUpdato.execute(other)
+  end
+
+  # The memo between them has no tenant column.
+  test "a tenant and a limit hold below a child without a tenant", %{db: db} do
+    memos =
+      "memos"
+      |> domain(%{id: :integer, order_id: :integer, note: :string})
+      |> owning(lines(:tenant_id))
+
+    sql(db, "CREATE TABLE memos (id INTEGER PRIMARY KEY, order_id INTEGER, note TEXT)")
+    sql(db, "INSERT INTO memos VALUES (1, 1, 'old')")
+    tenant = %{tenant_id: "acme", tenant_field: :tenant_id}
+
+    for root <- [orders(memos), put_in(orders(memos), [:source, :tenant_field], :tenant_id)],
+        bind <- [&Selecto.with_tenant(&1, tenant), &Selecto.Tenant.host_filter(&1, @limit)] do
+      engine = db |> engine(root) |> bind.()
+
+      for lines <- [[], [%{"id" => 1, "note" => "taken"}]] do
+        root
+        |> SelectoUpdato.new()
+        |> SelectoUpdato.update(%{
+          "note" => "seen",
+          "lines" => [%{"id" => 1, "note" => "seen", "lines" => lines}]
+        })
+        |> SelectoUpdato.filter({"id", 1})
+        |> SelectoUpdato.execute(engine)
+
+        assert sql(db, "SELECT note FROM lines WHERE tenant_id <> 'acme' AND order_id = 1") ==
+                 [["old"], ["old"]]
+      end
     end
   end
 
@@ -139,6 +196,92 @@ defmodule SelectoDBSQLite.HostLimitedGraphTest do
                {name, lines, true, result}
 
       assert sql(db, "SELECT DISTINCT note FROM lines WHERE id > 1") == [["old"]]
+    end
+  end
+
+  test "a root without a tenant hands the bound one to the column that it names", %{db: db} do
+    sql(db, "ALTER TABLE lines ADD COLUMN site_id TEXT")
+    sql(db, "CREATE TABLE memos (id INTEGER PRIMARY KEY, order_id INTEGER, note TEXT)")
+    sql(db, "INSERT INTO memos VALUES (1, 1, 'old')")
+
+    line = fn field ->
+      field
+      |> lines()
+      |> put_in([:source, :columns, :site_id], %{type: :string})
+      |> update_in([:source, :fields], &[:site_id | &1])
+    end
+
+    scoped =
+      put_in(line.(:site_id), [:writes, :scope], %{tenant: %{field: :tenant_id, required: true}})
+
+    memos = domain("memos", %{id: :integer, order_id: :integer, note: :string})
+
+    for {name, line, field, deleted} <- [
+          {:scoped, scoped, "tenant_id", [1]},
+          {:site, line.(:site_id), "tenant_id", [1]},
+          {:mirrored, line.(:tenant_id), "site_id", [1]},
+          {:named, line.(:tenant_id), "tenant_id", [1, 2]},
+          {:undeclared, line.(nil), "tenant_id", [1, 2]},
+          {:undeclared, line.(nil), "site_id", [1, 3]}
+        ],
+        limit <- [nil, {"site_id", "acme"}],
+        {domain, lines} <- [
+          {orders(line), []},
+          {orders(owning(memos, line)), [%{"id" => 1, "note" => "old", "lines" => []}]}
+        ],
+        route <- [:new, :write, :context],
+        # Two levels down, a text id under another name is refused as ambiguous.
+        lines == [] or field == "tenant_id" do
+      sql(db, "DELETE FROM lines")
+
+      sql(
+        db,
+        "INSERT INTO lines (id, order_id, tenant_id, site_id) VALUES (1, 1, 'acme', 'acme'), " <>
+          "(2, 1, 'acme', 'other'), (3, 1, 'other', 'acme'), (4, 1, 'other', 'other')"
+      )
+
+      domain =
+        if limit,
+          do:
+            update_in(
+              domain,
+              line_path(lines),
+              &Map.put(&1, :required_filters, [limit])
+            ),
+          else: domain
+
+      tenant = %{tenant_id: "acme", tenant_field: field}
+      engine = engine(db, domain)
+      bound = Selecto.with_tenant(engine, tenant)
+
+      {write, engine, opts} =
+        case route do
+          :new -> {SelectoUpdato.new(domain), bound, []}
+          :write -> {Selecto.write(bound), bound, []}
+          :context -> {SelectoUpdato.new(domain), engine, [context: tenant]}
+        end
+
+      result =
+        write
+        |> SelectoUpdato.update(%{"note" => "seen", "lines" => lines})
+        |> SelectoUpdato.filter({"id", 1})
+        |> SelectoUpdato.execute(engine, opts)
+
+      deleted = if limit, do: deleted -- [2], else: deleted
+      left = List.flatten(sql(db, "SELECT id FROM lines ORDER BY id"))
+
+      assert {name, field, limit, route, lines, {:ok, [1, 2, 3, 4] -- deleted}} ==
+               {name, field, limit, route, lines, {elem(result, 0), left}}
+    end
+  end
+
+  test "a tenant's required filter in any form limits the children by itself", %{db: db} do
+    for filter <- [{"tenant_id", {:!=, "other"}}, {"tenant_id", {:<, "b"}}] do
+      engine = engine(db, orders(lines(:tenant_id)))
+      engine = Selecto.with_tenant(engine, %{required_filters: [filter]})
+      assert {:ok, _result} = write(engine, :update, [])
+      assert {filter, [[2], [3], [4]]} == {filter, sql(db, "SELECT id FROM lines ORDER BY id")}
+      sql(db, "INSERT INTO lines VALUES (1, 1, 'acme', 'old')")
     end
   end
 
@@ -363,6 +506,10 @@ defmodule SelectoDBSQLite.HostLimitedGraphTest do
     SelectoUpdato.execute(write, engine, opts)
   end
 
+  # The domain of the lines, below the orders or below their memos.
+  defp line_path([]), do: [:writes, :relationships, :lines, :domain]
+  defp line_path([_memo]), do: line_path([]) ++ line_path([])
+
   defp engine(db, domain), do: Selecto.configure!(domain, db, adapter: Adapter)
 
   defp rows(db), do: sql(db, "SELECT * FROM lines ORDER BY id")
@@ -370,7 +517,11 @@ defmodule SelectoDBSQLite.HostLimitedGraphTest do
   defp orders(lines) do
     "orders"
     |> domain(%{id: :integer, tenant_id: :string, note: :string})
-    |> put_in([:writes, :relationships], %{
+    |> owning(lines)
+  end
+
+  defp owning(parent, lines) do
+    put_in(parent, [:writes, :relationships], %{
       lines: %{
         writable: true,
         cardinality: :many,
