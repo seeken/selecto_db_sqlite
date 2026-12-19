@@ -12,6 +12,7 @@ defmodule SelectoDBSQLite.Dialect do
   alias Selecto.Dialect.DateTime.Operation, as: DateTimeOperation
   alias Selecto.Dialect.Bucket.Expression, as: BucketExpression
   alias Selecto.Dialect.Predicate.Comparison
+  alias SelectoDBSQLite.JsonPath
 
   @impl true
   def render_computed_value(fragment, selecto),
@@ -48,17 +49,17 @@ defmodule SelectoDBSQLite.Dialect do
   def render_json_extraction(%Extraction{} = fragment, selecto) do
     with :ok <- SelectoDBSQLite.RuntimeCapabilities.require_feature(selecto, :json) do
       value = "selecto_extract.value"
-      path = json_path(fragment.path)
-      extract = ["json_extract(", value, ", '", path, "')"]
+      path = path_sql(value, fragment.path)
+      extract = ["json_extract(", value, ", ", path, ")"]
 
       result =
         if fragment.as_text do
           [
             "CASE json_type(",
             value,
-            ", '",
+            ", ",
             path,
-            "') WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ",
+            ") WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' ",
             "WHEN 'null' THEN NULL ELSE CAST(",
             extract,
             " AS TEXT) END"
@@ -97,9 +98,9 @@ defmodule SelectoDBSQLite.Dialect do
        valid_json_predicate(fragment, [
          "json_type(",
          column_ref(fragment),
-         ", '",
-         json_path(fragment.path),
-         "') IS NOT NULL"
+         ", ",
+         path_sql(column_ref(fragment), fragment.path),
+         ") IS NOT NULL"
        ])}
     end
   rescue
@@ -303,9 +304,10 @@ defmodule SelectoDBSQLite.Dialect do
 
   defp parse_operation_path(nil), do: []
 
+  # `$.a[0]`, `$[0]` and `a` alike.
   defp parse_operation_path(path) do
     path
-    |> String.replace_prefix("$.", "")
+    |> String.replace(~r/\A\$(?=[.\[]|\z)/, "")
     |> String.split(~r/[\.\[\]]/, trim: true)
   end
 
@@ -319,6 +321,17 @@ defmodule SelectoDBSQLite.Dialect do
       SelectoDBSQLite.Adapter.quote_identifier(column)
     ]
   end
+
+  # The path of a read, whose numbers depend on the document.
+  defp path_sql(document, path) do
+    quote = &["'", if(number?(&1), do: to_string(&1), else: safe_segment!(&1)), "'"]
+
+    if Enum.any?(path, &number?/1),
+      do: JsonPath.sql(document, path, quote),
+      else: ["'", json_path(path), "'"]
+  end
+
+  defp number?(segment), do: to_string(segment) =~ ~r/\A[0-9]+\z/
 
   defp json_path(path) do
     path

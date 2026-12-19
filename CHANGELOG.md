@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- A number in a JSON path names an array element or an object key, whichever the
+  value there has, in `json_text` computed values, JSON extraction and JSON path
+  existence, as on PostgreSQL. Before, it named only an array element, so
+  `["a", 0]` on `{"a":{"0":7}}` gave `NULL`. A path may start with an index, as in
+  `$[0].name`, which was refused.
 - Writes classify a CHECK constraint failure as `:native_constraint_violation`
   with category `:check_violation` (column `nil`), like unique, not-null and
   foreign-key failures. Before, a CHECK failure on a write was an unclassified

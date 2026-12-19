@@ -14,7 +14,21 @@ defmodule SelectoDBSQLite.NativeExpressionsTest do
         ],
         do: {:ok, _result} = Adapter.execute(connection, sql, [], [])
 
-    domain = %{
+    %{
+      connection: connection,
+      sales: Selecto.configure!(sales_domain(), connection, adapter: Adapter)
+    }
+  end
+
+  defp dotted(path) do
+    ["$." <> Enum.join(path, "."), "$" <> Enum.map_join(path, &step/1)]
+  end
+
+  defp step(key) when is_binary(key), do: "." <> key
+  defp step(index), do: "[#{index}]"
+
+  defp sales_domain do
+    %{
       name: "Sales",
       source: %{
         source_table: "sales",
@@ -27,8 +41,6 @@ defmodule SelectoDBSQLite.NativeExpressionsTest do
       schemas: %{},
       joins: %{}
     }
-
-    %{connection: connection, sales: Selecto.configure!(domain, connection, adapter: Adapter)}
   end
 
   defp rows(query) do
@@ -36,10 +48,141 @@ defmodule SelectoDBSQLite.NativeExpressionsTest do
     rows
   end
 
+  test "a number in a JSON path is an index or a key, whichever the value has", context do
+    documents = [
+      ~s({"a":5}),
+      ~s({"a":"x"}),
+      ~s({"a":true}),
+      ~s({"a":null}),
+      ~s({}),
+      ~s({"a":{"b":1}}),
+      ~s({"a":{"0":7,"1":[4]}}),
+      ~s({"a":[9,[3,{"0":"x"}]]}),
+      ~s({"a":[null]}),
+      ~s([6,[7]])
+    ]
+
+    {:ok, _} =
+      Adapter.execute(context.connection, "CREATE TABLE documents (id INT, doc TEXT)", [], [])
+
+    for {document, id} <- Enum.with_index(documents, 1),
+        do:
+          {:ok, _} =
+            Adapter.execute(
+              context.connection,
+              "INSERT INTO documents VALUES (?, ?)",
+              [id, document],
+              []
+            )
+
+    base =
+      sales_domain()
+      |> put_in([:source, :source_table], "documents")
+      |> put_in([:source, :fields], [:id, :doc])
+      |> Selecto.configure!(context.connection, adapter: Adapter)
+
+    for {path, texts, ids} <- [
+          {["a", 0], %{7 => "7", 8 => "9"}, [7, 8, 9]},
+          {["a", 1, 0], %{7 => "4", 8 => "3"}, [7, 8]},
+          {["a", 1, 1, 0], %{8 => "x"}, [8]},
+          {["a", 2], %{}, []},
+          {["a", "01", 0], %{8 => "3"}, [8]},
+          {[0], %{10 => "6"}, [10]},
+          {[1, 0], %{10 => "7"}, [10]}
+        ],
+        dotted <- dotted(path) do
+      query =
+        base
+        |> Selecto.select([
+          "id",
+          {:computed_value, ["json_text", "doc", path]}
+        ])
+        |> Selecto.json_select({:json_extract_text, "doc", dotted, as: "text"})
+        |> Selecto.order_by(["id"])
+
+      assert for([id, text, _] <- rows(query), text, into: %{}, do: {id, text}) == texts
+      assert for([id, _, text] <- rows(query), text, into: %{}, do: {id, text}) == texts
+
+      exists = Selecto.filter(query, Expr.json_path_exists("doc", dotted))
+      assert Enum.map(rows(exists), &hd/1) == ids
+    end
+  end
+
   test "a decimal can be selected as a literal", context do
     for literal <- [Decimal.new("1.50"), Expr.lit(Decimal.new("1.50"))] do
       query = context.sales |> Selecto.select([literal]) |> Selecto.filter({"id", 1})
       assert rows(query) == [[1.5]]
+    end
+  end
+
+  test "an expression is compared with a decimal as a number", context do
+    for sql <- [
+          "CREATE TABLE lines (id INTEGER PRIMARY KEY, amount DECIMAL(10, 2))",
+          "INSERT INTO lines VALUES (1, 5), (2, 4.5), (3, 4), (4, NULL)"
+        ],
+        do: {:ok, _result} = Adapter.execute(context.connection, sql, [], [])
+
+    lines =
+      sales_domain()
+      |> put_in([:source, :source_table], "lines")
+      |> put_in([:source, :fields], [:id, :amount])
+      |> put_in([:source, :columns], %{id: %{type: :integer}, amount: %{type: :decimal}})
+      |> Selecto.configure!(context.connection, adapter: Adapter)
+
+    value = Decimal.new("4.5")
+    low = Decimal.new("4.2")
+    high = Decimal.new("5")
+
+    comparisons = [
+      {{:lt, value}, [3, 4]},
+      {{:lte, value}, [2, 3, 4]},
+      {{:gt, value}, [1]},
+      {{:gte, value}, [1, 2]},
+      {{:eq, value}, [2]},
+      {{:ne, value}, [1, 3, 4]},
+      {{"<", value}, [3, 4]},
+      {value, [2]},
+      {{:between, low, high}, [1, 2]},
+      {{:between, [low, high]}, [1, 2]},
+      {{:in, [value, high]}, [1, 2]},
+      {{:not_in, [value, high]}, [3, 4]},
+      {[value, high], [1, 2]}
+    ]
+
+    for expression <- [
+          Expr.coalesce(["amount", {:literal, 0}]),
+          {:computed_value, ["coalesce", ["field", "amount"], ["literal", 0, "decimal"]]}
+        ],
+        {comparison, expected} <- comparisons,
+        {filter, ids} <- [
+          {{expression, comparison}, expected},
+          {{:not, {expression, comparison}}, [1, 2, 3, 4] -- expected}
+        ] do
+      query =
+        lines |> Selecto.select(["id"]) |> Selecto.filter(filter) |> Selecto.order_by(["id"])
+
+      assert {filter, rows(query)} == {filter, Enum.map(ids, &[&1])}
+    end
+
+    typed = {:computed_value, ["cast", ["field", "amount"], "decimal"]}
+    query = lines |> Selecto.select(["id"]) |> Selecto.filter({typed, {:lt, "4.5"}})
+    assert rows(query) == [[3]]
+
+    for {comparison, ids} <- [
+          {{:<, value}, [3]},
+          {{:>=, value}, [1, 2]},
+          {value, [2]},
+          {{:between, low, high}, [1, 2]},
+          {{:in, [value, high]}, [1, 2]}
+        ] do
+      query =
+        lines
+        |> Selecto.select(["id"])
+        |> Selecto.window_function(:max, ["amount"], over: [partition_by: ["id"]], as: "most")
+        |> Selecto.qualify({"most", comparison})
+        |> Selecto.order_by(["id"])
+
+      assert {comparison, query |> rows() |> Enum.map(&hd/1)} == {comparison, ids}
     end
   end
 

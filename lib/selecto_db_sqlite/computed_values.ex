@@ -1,7 +1,7 @@
 defmodule SelectoDBSQLite.ComputedValues do
   @moduledoc false
   alias Selecto.Dialect.ComputedValue
-  alias SelectoDBSQLite.RuntimeCapabilities
+  alias SelectoDBSQLite.{JsonPath, RuntimeCapabilities}
 
   @casts %{
     "string" => "TEXT",
@@ -132,20 +132,21 @@ defmodule SelectoDBSQLite.ComputedValues do
     with true <- sql?(expression) and present?(expression),
          true <- Enum.all?(path, &path_marker?/1),
          :ok <- RuntimeCapabilities.require_feature(selecto, :json_text) do
-      # Keep each path marker bound and ordered. JSON scalar booleans require
+      # Keep each path marker bound. JSON scalar booleans require
       # their JSON spelling rather than SQLite's extracted integer representation.
-      path_sql = ["('$' || ", path |> Enum.map(&path_segment/1) |> Enum.intersperse(" || "), ")"]
+      document = "CASE WHEN json_valid(source.doc) THEN source.doc END"
+      path_sql = JsonPath.sql(document, path, & &1)
 
       {:ok,
        [
          "(SELECT CASE WHEN json_valid(selecto_computed.doc) THEN CASE json_type(selecto_computed.doc, selecto_computed.path) ",
          "WHEN 'true' THEN 'true' WHEN 'false' THEN 'false' WHEN 'null' THEN NULL ",
          "ELSE CAST(json_extract(selecto_computed.doc, selecto_computed.path) AS TEXT) END END ",
-         "FROM (SELECT ",
-         expression,
-         " AS doc, ",
+         "FROM (SELECT source.doc, ",
          path_sql,
-         " AS path) AS selecto_computed)"
+         " AS path FROM (SELECT ",
+         expression,
+         " AS doc) AS source) AS selecto_computed)"
        ]}
     else
       {:error, _} = error -> error
@@ -184,12 +185,6 @@ defmodule SelectoDBSQLite.ComputedValues do
     do: Regex.match?(~r/\A[A-Za-z0-9_]+\z/, value)
 
   defp path_marker?(_), do: false
-
-  defp path_segment({:param, value} = marker) do
-    if Regex.match?(~r/\A[0-9]+\z/, value),
-      do: ["('[' || ", marker, " || ']')"],
-      else: ["('.\"' || ", marker, " || '\"')"]
-  end
 
   defp sql?(value) when is_binary(value), do: true
   defp sql?(value) when is_integer(value), do: value in 0..255

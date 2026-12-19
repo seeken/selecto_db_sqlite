@@ -23,6 +23,10 @@ defmodule SelectoDBSQLite.ValueCalendarCollectionTest do
           {~s({"a":["x"]}), ["a", "0"], "x"},
           {~s({"a":{"b":1}}), ["a"], ~s({"b":1})},
           {~s({"a":[]}), ["a", "1"], nil},
+          {~s({"a":5}), ["a", "0"], nil},
+          {~s({"a":{"0":7}}), ["a", "0"], "7"},
+          {~s({"a":{"0":[{"1":"x"}]}}), ["a", "0", "0", "1"], "x"},
+          {"not json", ["0"], nil},
           {"not json", ["a"], nil},
           {nil, ["a"], nil}
         ] do
@@ -34,7 +38,7 @@ defmodule SelectoDBSQLite.ValueCalendarCollectionTest do
 
       assert {:ok, sql} = Dialect.render_computed_value(fragment, %{})
       assert {_, params} = Selecto.SQL.Params.finalize(sql, adapter: Adapter)
-      assert params == [doc | path]
+      assert Enum.sort(params) == Enum.sort([doc | path])
       assert scalar(conn, sql) == expected
     end
 
