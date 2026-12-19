@@ -142,6 +142,115 @@ defmodule SelectoDBSQLite.HostLimitedGraphTest do
     end
   end
 
+  describe "a guarding query of another engine" do
+    setup %{db: db} do
+      domain = put_in(orders(lines(:tenant_id)), [:source, :tenant_field], :tenant_id)
+      engine = engine(db, domain)
+
+      %{
+        domain: domain,
+        engine: engine,
+        guards: [
+          bound: Selecto.with_tenant(engine, "acme"),
+          required_by_tenant: Selecto.with_tenant(engine, %{required_filters: [@limit]}),
+          host_filter: Selecto.Tenant.host_filter(engine, @limit),
+          require_tenant_filter: Selecto.Tenant.require_tenant_filter(engine, @limit),
+          marked: engine |> Selecto.filter(@limit) |> Selecto.Tenant.mark_host_scope()
+        ]
+      }
+    end
+
+    test "brings that engine's limits to the order and its lines", tags do
+      for {name, guard} <- tags.guards do
+        # Line 1 alone is acme's; order 2 is the other tenant's.
+        assert {name, {:ok, _result}} = {name, guarded(tags, guard, 1, %{"lines" => []})}
+        assert {name, ids(tags.db)} == {name, [2, 3, 4]}
+        sql(tags.db, "UPDATE orders SET note = 'old'")
+
+        for {id, changes} <- [
+              {1, %{"lines" => [%{"id" => 2, "note" => "taken"}]}},
+              {1, %{"lines" => %{"mode" => "delta", "delete" => [%{"id" => 2}]}}},
+              {2, %{}},
+              {2, %{"lines" => []}}
+            ] do
+          assert {name, changes, {:error, _error}} =
+                   {name, changes, guarded(tags, guard, id, changes)}
+        end
+
+        assert {name, ids(tags.db)} == {name, [2, 3, 4]}
+
+        assert sql(tags.db, "SELECT tenant_id, note FROM orders") == [
+                 ["acme", "old"],
+                 ["other", "old"]
+               ]
+
+        sql(tags.db, "INSERT INTO lines VALUES (1, 1, 'acme', 'old')")
+      end
+    end
+
+    test "keeps them beside another query, and as the host's scope", tags do
+      for {name, guard} <- tags.guards,
+          guards <- [
+            [{guard, []}, {tags.engine, []}],
+            [{tags.engine, []}, {guard, []}],
+            [{guard, [host_scope: true]}],
+            [{guard, [host_scope: true]}, {tags.engine, []}]
+          ] do
+        assert {name, guards, {:ok, _result}} =
+                 {name, guards, guarded(tags, guards, 1, %{"lines" => []})}
+
+        assert {name, guards, ids(tags.db)} == {name, guards, [2, 3, 4]}
+        assert {name, {:error, _error}} = {name, guarded(tags, guards, 2, %{"lines" => []})}
+        assert {name, ids(tags.db)} == {name, [2, 3, 4]}
+        sql(tags.db, "INSERT INTO lines VALUES (1, 1, 'acme', 'old')")
+        sql(tags.db, "UPDATE orders SET note = 'old'")
+      end
+    end
+
+    test "leaves a write that is bound to the same tenant as it was", tags do
+      for {name, guard} <- tags.guards do
+        bound = %{tags | engine: Selecto.with_tenant(tags.engine, "acme")}
+        lines = [%{"id" => 1, "note" => "old"}, %{"note" => "new"}]
+        assert {name, {:ok, _result}} = {name, guarded(bound, guard, 1, %{"lines" => lines})}
+
+        assert [["acme"]] = sql(tags.db, "SELECT tenant_id FROM lines WHERE note = 'new'")
+        sql(tags.db, "DELETE FROM lines WHERE note = 'new'")
+
+        other = %{tags | engine: Selecto.with_tenant(tags.engine, "other")}
+        assert {name, {:error, _error}} = {name, guarded(other, guard, 1, %{"lines" => []})}
+        assert {name, ids(tags.db)} == {name, [1, 2, 3, 4]}
+      end
+    end
+
+    test "is refused on another relation", %{db: db} = tags do
+      guard = db |> engine(lines(:tenant_id)) |> Selecto.with_tenant("acme")
+
+      assert {:error, %{code: :query_source_mismatch}} =
+               guarded(tags, guard, 1, %{"lines" => []})
+
+      assert ids(db) == [1, 2, 3, 4]
+    end
+
+    defp guarded(%{domain: domain, engine: engine}, guards, id, changes) do
+      write =
+        domain
+        |> SelectoUpdato.new()
+        |> SelectoUpdato.update(Map.put(changes, "note", "seen"))
+        |> SelectoUpdato.filter({"id", id})
+
+      guards = if is_list(guards), do: guards, else: [{guards, []}]
+
+      guards
+      |> Enum.reduce(write, fn {guard, opts}, write ->
+        guard = Selecto.filter(guard, {"note", {:!=, "closed"}})
+        SelectoUpdato.enforce_query(write, guard, opts)
+      end)
+      |> SelectoUpdato.execute(engine)
+    end
+
+    defp ids(db), do: List.flatten(sql(db, "SELECT id FROM lines ORDER BY id"))
+  end
+
   test "a limit on another column than the tenant describes the order alone", %{db: db} do
     declared = put_in(orders(lines(:tenant_id)), [:source, :tenant_field], :tenant_id)
 
