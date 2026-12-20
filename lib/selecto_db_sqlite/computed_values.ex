@@ -49,6 +49,12 @@ defmodule SelectoDBSQLite.ComputedValues do
          ]}
 
   def render(
+        %{__struct__: Selecto.Dialect.ComputedValue, operation: :instant_date, expression: value},
+        _query
+      ),
+      do: {:ok, ["date(", value, ")"]}
+
+  def render(
         %{__struct__: Selecto.Dialect.ComputedValue, operation: :read_clock, expression: value},
         _query
       ),

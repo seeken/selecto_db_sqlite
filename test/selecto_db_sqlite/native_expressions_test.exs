@@ -204,4 +204,105 @@ defmodule SelectoDBSQLite.NativeExpressionsTest do
     assert decimal == 1.5
     assert to_string(date) == "2026-03-08"
   end
+
+  test "instants keep theirs, and readings without a zone are in the query's", context do
+    tokyo = DateTime.shift_zone!(~U[2026-03-08 06:30:00Z], "Asia/Tokyo", Tzdata.TimeZoneDatabase)
+    query = instants(context)
+    kolkata = Selecto.timezone(query, "Asia/Kolkata")
+
+    ids = fn query, filter ->
+      query |> Selecto.select(["id"]) |> Selecto.filter(filter) |> rows()
+    end
+
+    for query <- [query, kolkata], value <- [tokyo, "2026-03-08T15:30:00+09:00"] do
+      assert ids.(query, {"paid_at", value}) == [[1]]
+      assert ids.(query, {"paid_at", {:in, [value]}}) == [[1]]
+      assert ids.(query, {Expr.nullif("paid_at", Expr.lit(value)), nil}) == [[1]]
+      assert ids.(query, {Expr.coalesce(["paid_at", Expr.lit(value)]), value}) == [[1]]
+    end
+
+    for {query, id} <- [{query, 1}, {kolkata, 2}],
+        value <- ["2026-03-08 06:30:00", ~N[2026-03-08 06:30:00]] do
+      assert ids.(query, {"paid_at", value}) == [[id]]
+      assert ids.(query, {Expr.nullif("paid_at", Expr.lit(value)), nil}) == [[id]]
+
+      assert ids.(
+               query,
+               {{:computed_value,
+                 ["nullif", ["field", "paid_at"], ["literal", to_string(value), "utc_datetime"]]},
+                nil}
+             ) == [[id]]
+    end
+
+    assert query |> ids.({Expr.cast("paid_at", :date), ~D[2026-03-08]}) |> Enum.sort() == [
+             [1],
+             [2]
+           ]
+
+    # This database has no zones to make a local date or an instant with.
+    for expression <- [Expr.cast("paid_at", :date), Expr.cast("text", :utc_datetime)] do
+      assert {:error, %Selecto.Error{details: %{unsupported_feature: :computed_value}}} =
+               kolkata |> Selecto.select([expression]) |> Selecto.execute()
+    end
+  end
+
+  test "a date or time beside an instant can be part of a group key", context do
+    query = instants(context)
+
+    values = [
+      "2026-03-08",
+      "2026-03-08 06:30:00",
+      "2026-03-08T15:30:00+09:00",
+      ~D[2026-03-08],
+      ~N[2026-03-08 06:30:00],
+      ~U[2026-03-08 06:30:00Z]
+    ]
+
+    for value <- values,
+        literal = Expr.lit(value),
+        key <- [
+          Expr.coalesce(["paid_at", literal]),
+          Expr.nullif("paid_at", literal),
+          Expr.case_when([{{"paid_at", :not_null}, {:field, "paid_at"}}], literal),
+          {:computed_value,
+           ["coalesce", ["field", "paid_at"], ["literal", to_string(value), "utc_datetime"]]}
+        ] do
+      each = query |> Selecto.select([key]) |> rows() |> List.flatten()
+
+      for selected <- [key, Expr.as(key, "moment")] do
+        groups =
+          query
+          |> Selecto.select([selected, Expr.count()])
+          |> Selecto.group_by([key])
+          |> rows()
+
+        assert {selected, Map.new(groups, &List.to_tuple/1)} ==
+                 {selected, Enum.frequencies(each)}
+      end
+    end
+  end
+
+  defp instants(%{connection: connection}) do
+    for sql <- [
+          "CREATE TABLE instants (id INTEGER, paid_at TEXT, text TEXT)",
+          "INSERT INTO instants VALUES (1, '2026-03-08T06:30:00', '2026-03-08T15:30:00+09:00'), " <>
+            "(2, '2026-03-08T01:00:00', '2026-03-08 01:00:00')"
+        ],
+        do: {:ok, _result} = Adapter.execute(connection, sql, [], [])
+
+    columns = %{id: %{type: :integer}, paid_at: %{type: :utc_datetime}, text: %{type: :string}}
+
+    source = %{
+      source_table: "instants",
+      primary_key: :id,
+      fields: Map.keys(columns),
+      redact_fields: [],
+      columns: columns,
+      associations: %{}
+    }
+
+    Selecto.configure!(%{name: "Instants", source: source, schemas: %{}, joins: %{}}, connection,
+      adapter: Adapter
+    )
+  end
 end

@@ -13,6 +13,15 @@
   [EEF-CVE-2026-137152](https://osv.dev/vulnerability/EEF-CVE-2026-137152): a long
   text could stall the parser. A host's own lock file decides for the host, so
   update `decimal` there too.
+- Breaking: updates and deletes compare dates and times as reads do, so they choose the rows that
+  a read of the same filter shows: values without an offset in the zone of the
+  enforced query, else the host's or UTC, and epoch columns with fractions
+  of a second. See the changelog of selecto, and review deletes. Text that only
+  compared as text, such as `2026-01-12T00:00`, `2026-01-12 00:00:00 UTC`,
+  `2026-01-12T24:00:00`, `2026-01`, `now`, `0044-03-15 BC` and the empty text,
+  is refused in these filters, as in reads.
+- Results change: a cast of an instant to a date in a computed value gives the
+  date. Before, it kept the time.
 - A number in a JSON path names an array element or an object key, whichever the
   value there has, in `json_text` computed values, JSON extraction and JSON path
   existence, as on PostgreSQL. Before, it named only an array element, so
