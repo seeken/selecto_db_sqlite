@@ -94,29 +94,35 @@ defmodule SelectoDBSQLite.HostLimitedGraphTest do
     end
   end
 
-  # The order names no tenant, so only its lines can be bound to the engine's.
+  # The order names no tenant, so only its lines can be bound to the engine's; the
+  # host limits the orders.
   test "an engine's tenant reaches the children of a root without one", %{db: db} do
     domain = orders(lines(:tenant_id))
     tenant = %{tenant_id: "acme", tenant_field: :tenant_id}
     bound = db |> engine(domain) |> Selecto.with_tenant(tenant)
+    limited = Selecto.Tenant.host_filter(bound, {"tenant_id", "acme"})
 
     update =
       &(domain
         |> SelectoUpdato.new()
         |> SelectoUpdato.update(%{"note" => "seen", "lines" => &1})
         |> SelectoUpdato.filter({"id", 1})
-        |> SelectoUpdato.execute(bound))
+        |> SelectoUpdato.execute(&2))
+
+    # Nothing limits the orders themselves.
+    assert {:error, %{type: :missing_tenant_scope}} = update.([], bound)
 
     for lines <- Enum.drop(@children, 5),
-        do: assert({:error, %{type: :cardinality_mismatch}} = update.(lines))
+        do: assert({:error, %{type: :cardinality_mismatch}} = update.(lines, limited))
 
-    assert {:ok, _result} = update.([])
+    assert {:ok, _result} = update.([], limited)
     assert [[2 | _], [3 | _], [4 | _]] = rows(db)
 
     other = Selecto.Tenant.host_filter(bound, {"tenant_id", "other"})
     write = domain |> SelectoUpdato.new() |> SelectoUpdato.update(%{"note" => "x", "lines" => []})
 
-    assert {:error, %{code: :unbound_child_tenant}} =
+    # The host's limit on the orders leaves out the engine's tenant.
+    assert {:error, %{code: :tenant_mismatch}} =
              write |> SelectoUpdato.filter({"id", 1}) |> SelectoUpdato.execute(other)
   end
 
@@ -403,7 +409,8 @@ defmodule SelectoDBSQLite.HostLimitedGraphTest do
       deleted = if limit, do: deleted -- [2], else: deleted
       left = List.flatten(sql(db, "SELECT id FROM lines ORDER BY id"))
 
-      assert {name, field, limit, route, lines, {:ok, [1, 2, 3, 4] -- deleted}} ==
+      # The bound tenant limits no order, and nothing else does: it is refused.
+      assert {name, field, limit, route, lines, {:error, [1, 2, 3, 4]}} ==
                {name, field, limit, route, lines, {elem(result, 0), left}}
     end
   end

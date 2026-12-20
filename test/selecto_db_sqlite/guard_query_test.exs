@@ -243,7 +243,7 @@ defmodule SelectoDBSQLite.GuardQueryTest do
     without = update_in(without.source.columns, &Map.delete(&1, :size))
     without = configure(without, db)
     limit = {"size", 5}
-    tenant = %{tenant_id: "acme", required_filters: [limit]}
+    tenant = %{required_filters: [limit]}
 
     for {name, change} <- [
           custom: &Map.put(&1, :custom_columns, %{"size" => %{type: :integer, select: "id"}}),

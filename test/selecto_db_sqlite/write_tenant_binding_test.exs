@@ -98,6 +98,95 @@ defmodule SelectoDBSQLite.WriteTenantBindingTest do
     assert notes(db) == ["new", "old"]
   end
 
+  # The root declares no tenant: a bound one limits nothing of it.
+  test "an engine whose tenant the root cannot take is refused, as for a read", %{db: db} do
+    domain = update_in(lines(), [:source], &Map.delete(&1, :tenant_field))
+    tenant = %{tenant_id: "acme", tenant_field: "tenant_id"}
+    engine = domain |> Selecto.configure!(db, adapter: Adapter) |> Selecto.with_tenant(tenant)
+
+    assert {:error, read} = engine |> Selecto.select(["id"]) |> Selecto.execute()
+    assert {:error, error} = write(engine, 2, [])
+    assert {error.type, read.details.code} == {:missing_tenant_scope, :missing_tenant_scope}
+
+    limited = Selecto.Tenant.host_filter(engine, {"tenant_id", "acme"})
+    assert {:ok, _result} = write(limited, 1, [])
+    assert {:error, %{type: :cardinality_mismatch}} = write(limited, 2, [])
+    assert notes(db) == ["new", "old"]
+  end
+
+  test "a tenant that the root cannot take is refused wherever it comes from", %{db: db} do
+    domain = update_in(lines(), [:source], &Map.delete(&1, :tenant_field))
+    tenant = %{tenant_id: "acme", tenant_field: "tenant_id"}
+    engine = Selecto.configure!(domain, db, adapter: Adapter)
+    limited = Selecto.Tenant.host_filter(engine, {"tenant_id", "acme"})
+
+    bound =
+      &(domain
+        |> SelectoUpdato.new()
+        |> SelectoUpdato.with_tenant(tenant)
+        |> update(&1)
+        |> SelectoUpdato.execute(engine))
+
+    for result <- [bound.(2), write(engine, 2, context: tenant), write(engine, 2, tenant: tenant)] do
+      assert {:error, %{type: :missing_tenant_scope}} = result
+    end
+
+    assert {:error, %{type: :cardinality_mismatch}} = write(limited, 2, context: tenant)
+    assert {:ok, _result} = write(limited, 1, context: tenant)
+    assert notes(db) == ["new", "old"]
+
+    # A host limit that leaves out the tenant is a mismatch; one that takes more
+    # values holds the write to the tenant's rows.
+    zen = Selecto.Tenant.host_filter(engine, {"tenant_id", "zen"})
+    assert {:error, %{type: :tenant_mismatch}} = write(zen, 2, context: tenant)
+    either = Selecto.Tenant.host_filter(engine, {"tenant_id", {:in, ["acme", "zen"]}})
+    assert {:error, %{type: :cardinality_mismatch}} = write(either, 2, context: tenant)
+
+    batch = [
+      %{
+        "relation" => "root",
+        "operation" => "update",
+        "assignments" => %{"note" => "new"},
+        "predicate" => %{"field" => "id", "op" => "eq", "value" => 2}
+      }
+    ]
+
+    assert {:error, %{details: %{code: :unbound_tenant_option}}} =
+             SelectoUpdato.DirectWrite.execute_batch(domain, engine, batch, Map.to_list(tenant))
+
+    assert notes(db) == ["new", "old"]
+
+    # An insert changes no row, but it may not name another tenant.
+    domain = put_in(domain, [:writes, :operations, :insert], %{enabled: true})
+    engine = Selecto.configure!(domain, db, adapter: Adapter)
+
+    insert = fn row ->
+      domain
+      |> SelectoUpdato.new()
+      |> SelectoUpdato.insert(row)
+      |> SelectoUpdato.execute(engine, context: tenant)
+    end
+
+    assert {:error, %{type: :tenant_mismatch}} = insert.(%{"id" => 3, "tenant_id" => "zen"})
+
+    # A tenant on a column that the root has not got binds no insert either.
+    assert {:error, %{type: :missing_tenant_scope}} =
+             domain
+             |> SelectoUpdato.new()
+             |> SelectoUpdato.insert(%{"id" => 3, "tenant_id" => "zen"})
+             |> SelectoUpdato.execute(engine, context: %{tenant_id: "acme", tenant_field: "site"})
+
+    assert {:ok, _result} = insert.(%{"id" => 3, "tenant_id" => "acme", "note" => "new"})
+    assert {:ok, _result} = insert.(%{"id" => 4, "note" => "new"})
+    assert sql(db, "SELECT tenant_id FROM lines WHERE id > 2 ORDER BY id") == [["acme"], [nil]]
+  end
+
+  defp update(operation, id) do
+    operation
+    |> SelectoUpdato.update(%{"note" => "new"})
+    |> SelectoUpdato.filter({"id", id})
+  end
+
   defp clear(engine, lines) do
     engine.domain
     |> SelectoUpdato.new()

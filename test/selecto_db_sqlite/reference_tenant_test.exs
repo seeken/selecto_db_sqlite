@@ -10,6 +10,8 @@ defmodule SelectoDBSQLite.ReferenceTenantTest do
   alias Selecto.Tenant
   alias SelectoDBSQLite.Adapter
 
+  @unbound_root {:missing_tenant_scope, "missing_tenant_scope"}
+
   setup do
     {:ok, db} = Adapter.connect(database: ":memory:", temp_store: :memory)
     on_exit(fn -> Adapter.disconnect(db) end)
@@ -70,6 +72,8 @@ defmodule SelectoDBSQLite.ReferenceTenantTest do
       expected =
         cond do
           allowed == :refused -> {:missing_tenant_scope, "unbound_reference_tenant"}
+          # A tenant bound beside a root that declares none limits none of its orders.
+          name == :bound and is_nil(declared) and write == :update -> @unbound_root
           contact in allowed -> :ok
           true -> {:cardinality_mismatch, nil}
         end
@@ -155,7 +159,13 @@ defmodule SelectoDBSQLite.ReferenceTenantTest do
         write <- [:insert, :update],
         contact <- [1, 2, 3] do
       engine = paired() |> Selecto.configure!(db, adapter: Adapter) |> limit.()
-      expected = if contact in allowed, do: :ok, else: {:cardinality_mismatch, nil}
+
+      expected =
+        cond do
+          name == :bound and write == :update -> @unbound_root
+          contact in allowed -> :ok
+          true -> {:cardinality_mismatch, nil}
+        end
 
       assert {name, write, contact, outcome(write(engine, write, contact))} ==
                {name, write, contact, expected}
