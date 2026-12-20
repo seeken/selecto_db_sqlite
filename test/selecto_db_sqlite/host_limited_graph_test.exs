@@ -120,6 +120,28 @@ defmodule SelectoDBSQLite.HostLimitedGraphTest do
              write |> SelectoUpdato.filter({"id", 1}) |> SelectoUpdato.execute(other)
   end
 
+  # The caller may know the limit and filter by it too.
+  test "an equal filter on a guarding query leaves the host's limit on the children", %{db: db} do
+    domain = put_in(orders(lines(:tenant_id)), [:source, :tenant_field], :tenant_id)
+    unbound = engine(db, domain)
+
+    for limit <- [
+          &Selecto.Tenant.host_filter(&1, @limit),
+          &Selecto.Tenant.require_tenant_filter(&1, @limit)
+        ],
+        lines <- [[], %{"mode" => "delta", "update" => [%{"id" => 2, "note" => "taken"}]}] do
+      domain
+      |> SelectoUpdato.new()
+      |> SelectoUpdato.update(%{"note" => "seen", "lines" => lines})
+      |> SelectoUpdato.filter({"id", 1})
+      |> SelectoUpdato.enforce_query(Selecto.filter(unbound, @limit))
+      |> SelectoUpdato.execute(limit.(unbound))
+
+      assert [[2, _, _, "old"], [3, _, _, "old"], [4, _, _, "old"]] =
+               Enum.reject(rows(db), &(hd(&1) == 1))
+    end
+  end
+
   # The memo between them has no tenant column.
   test "a tenant and a limit hold below a child without a tenant", %{db: db} do
     memos =
@@ -229,9 +251,7 @@ defmodule SelectoDBSQLite.HostLimitedGraphTest do
           {orders(line), []},
           {orders(owning(memos, line)), [%{"id" => 1, "note" => "old", "lines" => []}]}
         ],
-        route <- [:new, :write, :context],
-        # Two levels down, a text id under another name is refused as ambiguous.
-        lines == [] or field == "tenant_id" do
+        route <- [:new, :write, :context] do
       sql(db, "DELETE FROM lines")
 
       sql(
