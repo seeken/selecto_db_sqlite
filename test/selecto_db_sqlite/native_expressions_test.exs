@@ -186,6 +186,78 @@ defmodule SelectoDBSQLite.NativeExpressionsTest do
     end
   end
 
+  test "greatest and least are the scalar max and min, also in a group", context do
+    expressions = [
+      Expr.greatest([{:literal, 2}, {:literal, 7}, {:literal, 5}]),
+      Expr.least([{:literal, 2}, {:literal, 7}, {:literal, 5}]),
+      Expr.greatest([{:literal, 3}])
+    ]
+
+    query = context.sales |> Selecto.select(expressions) |> Selecto.filter({"id", 1})
+    assert rows(query) == [[7, 2, 3]]
+    assert rows(Selecto.group_by(query, expressions)) == [[7, 2, 3]]
+
+    # Text alone could only be compared as text.
+    untyped = Expr.least({:literal, "2026-01-12"}, {:literal, "2026-01-11 10:00:00"})
+
+    assert {:error, %Selecto.Error{message: message}} =
+             context.sales |> Selecto.select([untyped]) |> Selecto.execute()
+
+    assert message =~ "~N"
+  end
+
+  test "greatest and least compare a naive datetime as it is stored", context do
+    for sql <- [
+          "CREATE TABLE moments (id INTEGER PRIMARY KEY, at TEXT)",
+          "INSERT INTO moments VALUES (1, '2026-01-12T00:00:00')"
+        ],
+        do: {:ok, _result} = Adapter.execute(context.connection, sql, [], [])
+
+    domain = %{
+      name: "Moments",
+      source: %{
+        source_table: "moments",
+        primary_key: :id,
+        fields: [:id, :at],
+        redact_fields: [],
+        columns: %{id: %{type: :integer}, at: %{type: :naive_datetime}},
+        associations: %{}
+      },
+      schemas: %{},
+      joins: %{}
+    }
+
+    moments = Selecto.configure!(domain, context.connection, adapter: Adapter)
+
+    for later <- ["2026-01-12 05:00:00", ~N[2026-01-12 05:00:00]],
+        earlier <- ["2026-01-11", ~D[2026-01-11]] do
+      query =
+        Selecto.select(moments, [
+          Expr.greatest(["at", Expr.lit(later)]),
+          Expr.least(["at", Expr.lit(earlier)])
+        ])
+
+      assert {later, earlier, rows(query)} ==
+               {later, earlier, [["2026-01-12T05:00:00", "2026-01-11T00:00:00"]]}
+    end
+
+    # Beside an expression of the column too; text with an offset by its UTC time.
+    nested =
+      Expr.greatest([
+        Expr.least(["at", Expr.lit("2026-01-13 00:00:00")]),
+        Expr.lit("2026-01-12 05:00:00")
+      ])
+
+    offset = Expr.greatest(["at", Expr.lit("2026-01-12T05:00:00+09:00")])
+    query = Selecto.select(moments, [nested, offset])
+    assert rows(query) == [["2026-01-12T05:00:00", "2026-01-12T00:00:00"]]
+
+    assert {:error, %Selecto.Error{}} =
+             moments
+             |> Selecto.select([Expr.greatest(["at", Expr.lit("noon")])])
+             |> Selecto.execute()
+  end
+
   test "a literal keeps its type in computed values", context do
     text = {:literal, "00701"}
 
