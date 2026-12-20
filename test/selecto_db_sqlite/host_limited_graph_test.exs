@@ -173,6 +173,119 @@ defmodule SelectoDBSQLite.HostLimitedGraphTest do
     end
   end
 
+  test "the required filters of a child's own domain limit the children below it", %{db: db} do
+    sql(
+      db,
+      "CREATE TABLE memos (id INTEGER PRIMARY KEY, order_id INTEGER, tenant_id TEXT, note TEXT)"
+    )
+
+    sql(db, "CREATE TABLE pages (id INTEGER PRIMARY KEY, order_id INTEGER, note TEXT)")
+    sql(db, "INSERT INTO memos VALUES (1, 1, 'acme', 'old')")
+    sql(db, "INSERT INTO pages VALUES (1, 1, 'old')")
+
+    memos = fn children, tenant_field, filter ->
+      "memos"
+      |> domain(%{id: :integer, order_id: :integer, tenant_id: :string, note: :string})
+      |> owning(children)
+      |> put_in([:source, :tenant_field], tenant_field)
+      |> Map.put(:required_filters, [filter])
+    end
+
+    pages = domain("pages", %{id: :integer, order_id: :integer, note: :string})
+    lines = lines(:tenant_id)
+    row = &[%{"id" => 1, "note" => "seen", "lines" => &1}]
+    both = {"tenant_id", {:in, ["acme", "other"]}}
+    refused = {:missing_tenant_scope, :unbound_child_tenant}
+
+    for {name, memos, wrap, expected} <- [
+          {:own, memos.(lines, :tenant_id, @limit), row, :acme},
+          {:two_below, memos.(owning(pages, lines), :tenant_id, @limit), &row.(row.(&1)), :acme},
+          {:undeclared, memos.(lines, nil, @limit), row, refused}
+        ],
+        root <- [orders(memos), Map.put(orders(memos), :required_filters, [both])],
+        root = put_in(root, [:source, :tenant_field], :tenant_id),
+        {children, left} <- [
+          {[], [2, 3, 4]},
+          {[%{"id" => 2, "note" => "taken"}], :cardinality_mismatch}
+        ] do
+      sql(db, "DELETE FROM lines WHERE id = 1")
+      sql(db, "INSERT INTO lines VALUES (1, 1, 'acme', 'old')")
+
+      result =
+        root
+        |> SelectoUpdato.new()
+        |> SelectoUpdato.update(%{"note" => "seen", "lines" => wrap.(children)})
+        |> SelectoUpdato.filter({"id", 1})
+        |> SelectoUpdato.execute(engine(db, root))
+
+      outcome =
+        case result do
+          {:ok, _result} -> List.flatten(sql(db, "SELECT id FROM lines ORDER BY id"))
+          {:error, %{type: :missing_tenant_scope} = error} -> {error.type, error.code}
+          {:error, error} -> error.type
+        end
+
+      assert {name, children, outcome} ==
+               {name, children, if(expected == :acme, do: left, else: expected)}
+
+      assert sql(db, "SELECT DISTINCT note FROM lines WHERE id > 1") == [["old"]]
+    end
+  end
+
+  # Bound to acme, the memo has only acme's lines, whatever else its filters say.
+  test "beside a bound tenant, other conditions of a child's domain refuse nothing", %{db: db} do
+    sql(
+      db,
+      "CREATE TABLE memos (id INTEGER PRIMARY KEY, order_id INTEGER, tenant_id TEXT, note TEXT)"
+    )
+
+    sql(db, "INSERT INTO memos VALUES (1, 1, 'acme', 'old')")
+    root = &put_in(orders(&1), [:source, :tenant_field], :tenant_id)
+
+    memos = fn filter ->
+      "memos"
+      |> domain(%{id: :integer, order_id: :integer, tenant_id: :string, note: :string})
+      |> owning(lines(:tenant_id))
+      |> Map.put(:required_filters, [filter])
+    end
+
+    tenant = %{tenant_id: "acme", tenant_field: :tenant_id}
+    rows = [%{"id" => 1, "note" => "seen", "lines" => []}]
+
+    for filter <- [
+          {"tenant_id", :not_null},
+          {"tenant_id", {:!=, "zen"}},
+          {"tenant_id", {:>, "a"}},
+          {:or, [{"tenant_id", "acme"}, {"note", "old"}]}
+        ] do
+      sql(db, "DELETE FROM lines WHERE id = 1")
+      sql(db, "INSERT INTO lines VALUES (1, 1, 'acme', 'old')")
+      domain = root.(memos.(filter))
+
+      assert {:ok, _result} =
+               domain
+               |> SelectoUpdato.new()
+               |> SelectoUpdato.update(%{"note" => "seen", "lines" => rows})
+               |> SelectoUpdato.filter({"id", 1})
+               |> SelectoUpdato.execute(db |> engine(domain) |> Selecto.with_tenant(tenant))
+
+      assert List.flatten(sql(db, "SELECT id FROM lines ORDER BY id")) == [2, 3, 4]
+    end
+
+    # Unbound, the refusal names the memo's domain as where to declare the tenant.
+    domain = root.(memos.(@limit))
+
+    assert {:error, error} =
+             domain
+             |> SelectoUpdato.new()
+             |> SelectoUpdato.update(%{"note" => "seen", "lines" => rows})
+             |> SelectoUpdato.filter({"id", 1})
+             |> SelectoUpdato.execute(engine(db, domain))
+
+    assert error.message =~ "the filters on memos"
+    assert error.message =~ "tenant_field of the domain of memos"
+  end
+
   # The engine that runs the write has no limit of its own.
   test "a limit on the write alone reaches its children", %{db: db} do
     domain = put_in(orders(lines(:tenant_id)), [:source, :tenant_field], :tenant_id)

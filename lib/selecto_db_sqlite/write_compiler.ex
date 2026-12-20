@@ -332,17 +332,22 @@ defmodule SelectoDBSQLite.WriteCompiler do
   defp foreign_key_guard_text(relation, target_field, value, {tenant_field, tenant, exact?}) do
     alias_name = quote_identifier("selecto_fk_parent")
     column = "#{alias_name}.#{quote_identifier(tenant_field)}"
-    bound = %{text: "?", params: [tenant]}
 
-    scope =
-      if exact?,
-        do: exact_equality(column, bound),
-        else: %{bound | text: "#{column} = ?"}
+    scopes =
+      for tenant <- List.wrap(tenant), bound = %{text: "?", params: [tenant]} do
+        if exact?,
+          do: exact_equality(column, bound),
+          else: %{bound | text: "#{column} = ?"}
+      end
 
     {"EXISTS (SELECT 1 FROM #{quote_relation(relation)} AS #{alias_name} " <>
        "WHERE #{alias_name}.#{quote_identifier(target_field)} = ? " <>
-       "AND #{scope.text})", [value | scope.params]}
+       "AND #{scopes |> Enum.map(& &1.text) |> any_of()})",
+     [value | Enum.flat_map(scopes, & &1.params)]}
   end
+
+  defp any_of([text]), do: text
+  defp any_of(texts), do: "(#{Enum.join(texts, " OR ")})"
 
   defp compile_command_predicate(%Command{predicate: predicate}, opts, offset),
     do: compile_predicate(predicate, predicate_scope(predicate, opts), offset)
