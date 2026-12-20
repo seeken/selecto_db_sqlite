@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Breaking: an assigned date or time is stored in UTC in one form, such as
+  `2026-01-12T03:00:00`, and an epoch column gets its number. Before, text was
+  stored as given, also with an offset, so comparisons missed it. Host-bound
+  `created_at` and `modified_at` values use the same form instead of one with a
+  space. `docs/read_clocks.md` of selecto says how to find and repair older rows.
+- Results change: a computed field that a filter names is compared with a
+  `Decimal`, or with numeric text, as a number.
 - Security: the tenant guard of a reference takes a list of tenants, so that a write
   under a limit such as `{"tenant_id", {:in, [7, 8]}}` cannot refer to another
   tenant's row. Needs the `selecto` release that sends the list.

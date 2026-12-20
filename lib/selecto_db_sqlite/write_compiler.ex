@@ -211,8 +211,10 @@ defmodule SelectoDBSQLite.WriteCompiler do
   def compile_value({:mutation, ast}, opts, offset),
     do: SelectoDBSQLite.Mutation.compile(ast, opts, offset)
 
-  def compile_value({:literal, {:system, :now}}, _opts, _offset),
-    do: {:ok, %{text: "CURRENT_TIMESTAMP", params: []}}
+  # In the form that a bound datetime has, since SQLite compares them as text.
+  def compile_value({:literal, {:system, clock}}, _opts, _offset)
+      when clock in [:now, :utc_now],
+      do: {:ok, %{text: "strftime('%Y-%m-%dT%H:%M:%S', 'now')", params: []}}
 
   def compile_value({:literal, value}, _opts, offset), do: parameter(value, offset)
 

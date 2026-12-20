@@ -125,8 +125,18 @@ defmodule SelectoDBSQLite.NativeExpressionsTest do
     lines =
       sales_domain()
       |> put_in([:source, :source_table], "lines")
-      |> put_in([:source, :fields], [:id, :amount])
-      |> put_in([:source, :columns], %{id: %{type: :integer}, amount: %{type: :decimal}})
+      |> put_in([:source, :fields], [:id, :amount, :net])
+      |> put_in([:source, :columns], %{
+        id: %{type: :integer},
+        amount: %{type: :decimal},
+        net: %{
+          type: :decimal,
+          computed: %{
+            kind: :expression,
+            expression: ["coalesce", ["field", "amount"], ["literal", 0, "decimal"]]
+          }
+        }
+      })
       |> Selecto.configure!(context.connection, adapter: Adapter)
 
     value = Decimal.new("4.5")
@@ -151,7 +161,9 @@ defmodule SelectoDBSQLite.NativeExpressionsTest do
 
     for expression <- [
           Expr.coalesce(["amount", {:literal, 0}]),
-          {:computed_value, ["coalesce", ["field", "amount"], ["literal", 0, "decimal"]]}
+          {:computed_value, ["coalesce", ["field", "amount"], ["literal", 0, "decimal"]]},
+          # The same expression as a field of the domain.
+          "net"
         ],
         {comparison, expected} <- comparisons,
         {filter, ids} <- [
@@ -167,6 +179,13 @@ defmodule SelectoDBSQLite.NativeExpressionsTest do
     typed = {:computed_value, ["cast", ["field", "amount"], "decimal"]}
     query = lines |> Selecto.select(["id"]) |> Selecto.filter({typed, {:lt, "4.5"}})
     assert rows(query) == [[3]]
+
+    for filter <- [{"net", {:lt, "4.5"}}, {"net", {:in, ["4", "0"]}}] do
+      query =
+        lines |> Selecto.select(["id"]) |> Selecto.filter(filter) |> Selecto.order_by(["id"])
+
+      assert {filter, rows(query)} == {filter, [[3], [4]]}
+    end
 
     for {comparison, ids} <- [
           {{:<, value}, [3]},
@@ -256,6 +275,27 @@ defmodule SelectoDBSQLite.NativeExpressionsTest do
              moments
              |> Selecto.select([Expr.greatest(["at", Expr.lit("noon")])])
              |> Selecto.execute()
+
+    # nullif, coalesce and a simple case compare and give the stored form too.
+    {:ok, _result} =
+      Adapter.execute(context.connection, "INSERT INTO moments VALUES (2, NULL)", [], [])
+
+    at = "2026-01-12 00:00:00"
+
+    query =
+      moments
+      |> Selecto.select([
+        "id",
+        Expr.nullif("at", Expr.lit(at)),
+        Expr.coalesce(["at", Expr.lit("2026-01-12 05:00:00")])
+      ])
+      |> Selecto.case_select("at", [{at, "midnight"}], else: "other", as: "kind")
+      |> Selecto.order_by(["id"])
+
+    assert rows(query) == [
+             [1, nil, "2026-01-12T00:00:00", "midnight"],
+             [2, nil, "2026-01-12T05:00:00", "other"]
+           ]
   end
 
   test "a literal keeps its type in computed values", context do
