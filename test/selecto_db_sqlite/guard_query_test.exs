@@ -235,10 +235,60 @@ defmodule SelectoDBSQLite.GuardQueryTest do
     assert {:ok, _result} = guard(engine, Selecto.filter(labelled, {"size", 5}))
   end
 
+  # Limits that no engine's domain explains: the domain's own, and an engine's on a
+  # field that its domain doesn't declare.
+  test "a limit that only the write's domain reads takes stored columns", %{db: db} do
+    expression = %{kind: :expression, expression: ["field", "id"]}
+    without = update_in(items().source, &%{&1 | fields: &1.fields -- [:size]})
+    without = update_in(without.source.columns, &Map.delete(&1, :size))
+    without = configure(without, db)
+    limit = {"size", 5}
+    tenant = %{tenant_id: "acme", required_filters: [limit]}
+
+    for {name, change} <- [
+          custom: &Map.put(&1, :custom_columns, %{"size" => %{type: :integer, select: "id"}}),
+          computed: &put_in(&1.source.columns.size[:computed], expression),
+          renamed: &Map.put(&1, :columns, %{group_id: %{id: "size"}, size: %{id: "other"}}),
+          stored: & &1
+        ],
+        {by, domain, engine} <- [
+          {:domain, Map.put(items(), :required_filters, [limit]), configure(items(), db)},
+          {:require, items(), Selecto.Tenant.require_tenant_filter(without, limit)},
+          {:with_tenant, items(), Selecto.with_tenant(without, tenant)}
+        ],
+        multi? <- [false, true] do
+      domain = change.(domain)
+      filter = {"id", 1}
+      changes = %{"touched" => 1}
+
+      result =
+        if multi? do
+          SelectoUpdato.multi()
+          |> SelectoUpdato.multi_update(:write, domain, filters: [filter], changes: changes)
+          |> SelectoUpdato.run(engine)
+        else
+          domain
+          |> SelectoUpdato.new()
+          |> SelectoUpdato.filter(filter)
+          |> SelectoUpdato.update(changes)
+          |> SelectoUpdato.execute(engine)
+        end
+
+      expected = if name == :stored, do: [1], else: []
+      assert {name, by, multi?, expected} == {name, by, multi?, touched(db)}
+      assert {name, by, name == :stored} == {name, by, match?({:ok, _}, result)}
+      unless name == :stored, do: assert(inspect(result) =~ "query_source_mismatch")
+      sql(db, "UPDATE items SET touched = 0")
+    end
+  end
+
   test "the keys of a refused query guard the write instead", context do
     for {name, _part, query} <- refused(context), name in [:joined, :lateral, :selected] do
-      {:ok, rows} = Selecto.Context.all(query)
-      guard = Selecto.filter(context.engine, {"id", {:in, Enum.map(rows, & &1.id)}})
+      # As docs/updato/overview.md shows it, also where a column comes first.
+      query = update_in(query.set.selected, &["size" | &1])
+      {:ok, rows} = query |> Selecto.select(["id"]) |> Selecto.Context.all()
+      ids = rows |> Enum.map(& &1.id) |> Enum.uniq()
+      guard = Selecto.filter(context.engine, {"id", {:in, ids}})
       assert {name, {:ok, _result}} = {name, guard(context.engine, guard)}
       assert {name, [1]} == {name, touched(context.db)}
       sql(context.db, "UPDATE items SET touched = 0")
