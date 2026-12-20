@@ -81,12 +81,32 @@ defmodule SelectoDBSQLite.AssignedTimesTest do
     end
   end
 
-  test "an epoch column drops a part of its unit", %{connection: connection} do
-    for value <- [~U[2026-01-12 03:00:00.250900Z], "2026-01-12 03:00:00.250900"] do
-      assert :ok = write(connection, :insert, %{seconds: value})
+  test "an epoch column refuses a part of its unit, in writes and filters", %{
+    connection: connection
+  } do
+    engine = Selecto.configure!(domain(), connection, adapter: Adapter)
+
+    for {field, value, unit} <- [
+          {:seconds, ~U[2026-01-12 03:00:00.250Z], "seconds"},
+          {:seconds, "2026-01-12 03:00:00.250", "seconds"},
+          {:millis, ~U[2026-01-12 03:00:00.250900Z], "milliseconds"},
+          {:millis, "2026-01-12 03:00:00.250900", "milliseconds"}
+        ] do
+      assert {:error, %Selecto.Error{type: :invalid_value, message: message}} =
+               connection |> operation(:insert, %{field => value}) |> run(connection, [])
+
+      assert {field, message =~ "whole #{unit}"} == {field, true}
+
+      assert {:error, %Selecto.Error{message: message}} =
+               engine |> Selecto.filter({to_string(field), value}) |> Selecto.execute()
+
+      assert {field, message =~ "whole #{unit}"} == {field, true}
+    end
+
+    for value <- [~U[2026-01-12 03:00:00.000Z], "2026-01-12 03:00:00.000"] do
+      assert :ok = write(connection, :insert, %{seconds: value, millis: value})
       assert stored(connection, :seconds) == @instant
-      assert :ok = write(connection, :insert, %{millis: value})
-      assert stored(connection, :millis) == ~U[2026-01-12 03:00:00.250Z]
+      assert stored(connection, :millis) == @instant
     end
   end
 
