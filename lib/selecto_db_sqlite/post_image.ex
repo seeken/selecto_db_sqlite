@@ -7,6 +7,8 @@ defmodule SelectoDBSQLite.PostImage do
   # outside the governed-write boundary.
   @truth "selecto_post_image_truth"
 
+  def prepare(%Command{metadata: %{reference_only: true}} = command), do: {:plain, command}
+
   def prepare(%Command{metadata: %{post_image: %{predicate: _}}, operation: operation} = command)
       when operation in [:insert, :update, :upsert], do: {:post_image, command}
 

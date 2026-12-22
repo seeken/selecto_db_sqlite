@@ -373,6 +373,9 @@ defmodule SelectoDBSQLite.Adapter do
       write_graph:
         returning? and
           SelectoDBSQLite.RuntimeCapabilities.version_at_least?(version, {3, 37, 0}),
+      reference_only_root:
+        returning? and
+          SelectoDBSQLite.RuntimeCapabilities.version_at_least?(version, {3, 37, 0}),
       prepared_candidate_state: true,
       native_rule_candidates:
         SelectoDBSQLite.RuntimeCapabilities.version_at_least?(version, {3, 37, 0}),
@@ -1043,12 +1046,18 @@ defmodule SelectoDBSQLite.Adapter do
          {:ok, statement} <- WriteCompiler.compile(command, opts),
          {:ok, query_result} <- execute_guarded_statement(connection, command, statement, opts),
          {:ok, affected_rows} <- enforce_cardinality(command, query_result) do
+      reference_only? = Map.get(command.metadata, :reference_only) == true
+
       {:ok,
        %Result{
          operation: command.operation,
-         affected_rows: affected_rows,
+         affected_rows: if(reference_only?, do: 0, else: affected_rows),
          rows: result_rows(query_result),
-         metadata: %{dialect: :sqlite}
+         metadata:
+           if(reference_only?,
+             do: %{dialect: :sqlite, reference_only: true},
+             else: %{dialect: :sqlite}
+           )
        }}
     else
       {:error, %Error{} = error} -> {:error, error}

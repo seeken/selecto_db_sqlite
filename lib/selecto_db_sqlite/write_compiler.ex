@@ -81,6 +81,24 @@ defmodule SelectoDBSQLite.WriteCompiler do
   defp compile_update(%Command{predicate: nil}, _opts),
     do: {:error, Error.new(:missing_predicate, "update requires a portable predicate")}
 
+  defp compile_update(%Command{metadata: %{reference_only: true}} = command, opts) do
+    opts = with_field_types(opts, command.metadata)
+
+    with true <-
+           command.assignments == [] or
+             {:error,
+              Error.new(:invalid_command, "reference-only anchor cannot include assignments")},
+         {:ok, projection} <- compile_anchor_projection(command.returning),
+         {:ok, predicate} <- compile_predicate(command.predicate, opts, 0) do
+      {:ok,
+       %{
+         text:
+           "SELECT #{projection} FROM #{quote_relation(command.relation)} WHERE #{predicate.text}",
+         params: predicate.params
+       }}
+    end
+  end
+
   defp compile_update(command, opts) do
     opts = with_field_types(opts, command.metadata)
 
@@ -387,6 +405,15 @@ defmodule SelectoDBSQLite.WriteCompiler do
       error ->
         error
     end
+  end
+
+  defp compile_anchor_projection(:all), do: {:ok, "*"}
+
+  defp compile_anchor_projection(fields) when is_list(fields) and fields != [],
+    do: {:ok, Enum.map_join(fields, ", ", &quote_identifier/1)}
+
+  defp compile_anchor_projection(_returning) do
+    {:error, Error.new(:invalid_command, "reference-only anchor requires returning fields")}
   end
 
   defp compile_returning(:none), do: {:ok, ""}
