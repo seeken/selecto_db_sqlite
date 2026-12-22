@@ -32,7 +32,11 @@ defmodule SelectoDBSQLite.RowStream do
   defp row_stream(connection, query, params, timeout) do
     Stream.resource(
       fn ->
-        {:ok, prior} = SelectoDBSQLite.QueryGuard.enable(connection)
+        prior =
+          case SelectoDBSQLite.QueryGuard.enable(connection) do
+            {:ok, prior} -> prior
+            {:error, reason} -> raise_error(reason)
+          end
 
         try do
           case Exqlite.Sqlite3.prepare(connection, query) do
@@ -84,9 +88,11 @@ defmodule SelectoDBSQLite.RowStream do
             {:halt, state}
 
           {:ok, {:error, reason}} ->
+            SelectoDBSQLite.ConnectionOwner.failed(connection)
             raise_error(reason)
 
           nil ->
+            SelectoDBSQLite.ConnectionOwner.failed(connection)
             raise Selecto.Error, Selecto.Error.timeout_error("SQLite stream timed out")
         end
       end,

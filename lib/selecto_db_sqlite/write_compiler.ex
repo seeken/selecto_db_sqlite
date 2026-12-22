@@ -262,15 +262,16 @@ defmodule SelectoDBSQLite.WriteCompiler do
     |> Enum.reduce_while({:ok, [], 0}, fn %{field: field, value: value},
                                           {:ok, compiled, offset} ->
       case compile_value(value, opts, offset) do
-        {:ok, value} ->
+        {:ok, compiled_value} ->
           assignment = %{
             field: field,
             column: quote_identifier(field),
-            text: cast_assignment(value.text, field, opts),
-            params: value.params
+            text: cast_assignment(compiled_value.text, field, opts),
+            params: compiled_value.params,
+            literal?: match?({:literal, _}, value)
           }
 
-          {:cont, {:ok, [assignment | compiled], offset + length(value.params)}}
+          {:cont, {:ok, [assignment | compiled], offset + length(compiled_value.params)}}
 
         {:error, _} = error ->
           {:halt, error}
@@ -286,7 +287,8 @@ defmodule SelectoDBSQLite.WriteCompiler do
   # `tenant_field` must also carry `tenant_value`; the referenced row must then
   # belong to that tenant. Its columns are qualified by a subquery alias so a
   # column missing from the referenced relation fails instead of resolving to
-  # the outer write target.
+  # the outer write target. Only a literal is what the row will store: an
+  # expression also binds one parameter, and the guard would check that instead.
   defp compile_foreign_key_guards(metadata, assignments) do
     metadata
     |> Map.get(:foreign_key_guards, [])
@@ -295,7 +297,7 @@ defmodule SelectoDBSQLite.WriteCompiler do
                                                                                      params,
                                                                                      offset} ->
       with %{field: field, relation: relation, target_field: target_field} <- guard,
-           %{params: [value]} <-
+           %{literal?: true, params: [value]} <-
              Enum.find(assignments, &(to_string(&1.field) == to_string(field))),
            true <- valid_ref?(relation) and valid_ref?(target_field),
            {:ok, tenant} <- foreign_key_guard_tenant(guard) do

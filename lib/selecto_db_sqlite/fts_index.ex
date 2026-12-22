@@ -38,11 +38,31 @@ defmodule SelectoDBSQLite.FtsIndex do
   def query(text, :phrase) when is_binary(text) and byte_size(text) <= 4096,
     do: {:ok, {:param, quote_term(text)}}
 
+  # match_query/2 puts this text between parentheses after the column
+  # restriction, so text that closes them would search the other columns.
   def query(text, mode)
-      when is_binary(text) and byte_size(text) <= 4096 and mode in [:websearch, :boolean, nil],
-      do: {:ok, {:param, text}}
+      when is_binary(text) and byte_size(text) <= 4096 and mode in [:websearch, :boolean, nil] do
+    if balanced?(text, 0),
+      do: {:ok, {:param, text}},
+      else: error("SQLite FTS5 search text has unbalanced parentheses or quotes")
+  end
 
   def query(_text, _mode), do: error("SQLite FTS5 search text or mode is unavailable")
+
+  # FTS5 knows no quoting but "..." with "" for a quote, and ends at a NUL.
+  defp balanced?(<<>>, depth), do: depth == 0
+  defp balanced?(<<0, _rest::binary>>, _depth), do: false
+  defp balanced?(<<"(", rest::binary>>, depth), do: balanced?(rest, depth + 1)
+  defp balanced?(<<")", _rest::binary>>, 0), do: false
+  defp balanced?(<<")", rest::binary>>, depth), do: balanced?(rest, depth - 1)
+  defp balanced?(<<"\"", rest::binary>>, depth), do: quoted?(rest, depth)
+  defp balanced?(<<_byte, rest::binary>>, depth), do: balanced?(rest, depth)
+
+  defp quoted?(<<"\"\"", rest::binary>>, depth), do: quoted?(rest, depth)
+  defp quoted?(<<"\"", rest::binary>>, depth), do: balanced?(rest, depth)
+  defp quoted?(<<0, _rest::binary>>, _depth), do: false
+  defp quoted?(<<_byte, rest::binary>>, depth), do: quoted?(rest, depth)
+  defp quoted?(<<>>, _depth), do: false
 
   def match_query(fields, query) do
     restriction = "{" <> Enum.join(fields, " ") <> "}:("

@@ -181,6 +181,13 @@ defmodule SelectoDBSQLite.Adapter do
 
       with {:ok, sqlite_query, params} <-
              query |> normalize_query() |> convert_parameters(params) do
+        # Interrupting transaction control leaves its outcome unknown. Only the
+        # connection's busy_timeout limits how long it waits for the database.
+        timeout =
+          if SelectoDBSQLite.ConnectionOwner.control_command(sqlite_query),
+            do: :infinity,
+            else: timeout
+
         SelectoDBSQLite.ConnectionOwner.statement(connection, sqlite_query, fn ->
           execute_prepared(connection, sqlite_query, params, timeout)
         end)
@@ -302,6 +309,19 @@ defmodule SelectoDBSQLite.Adapter do
   def rollback(conn, reason) do
     connection = unwrap_connection(conn)
     throw({__MODULE__, :rollback, connection, reason})
+  end
+
+  # Another process's transaction on a shared connection is not this caller's.
+  # The native status covers a transaction the host opened through Exqlite.
+  @impl true
+  def in_transaction?(conn) do
+    connection = unwrap_connection(conn)
+
+    case is_reference(connection) and SelectoDBSQLite.ConnectionOwner.transaction(connection) do
+      :held -> true
+      :none -> Exqlite.Sqlite3.transaction_status(connection) == {:ok, :transaction}
+      _other -> false
+    end
   end
 
   def transaction(conn, fun), do: transaction(conn, fun, [])
@@ -1612,8 +1632,12 @@ defmodule SelectoDBSQLite.Adapter do
   # A stored value the driver cannot return (a REAL holding +/-Inf, which no
   # Elixir float can be) fails the step with ArgumentError: a typed error
   # instead, so the statement is released and the read guard restored.
+  # The driver reports a lock still held after busy_timeout as a bare `:busy`.
   def step(db, statement) do
-    Exqlite.Sqlite3.step(db, statement)
+    case Exqlite.Sqlite3.step(db, statement) do
+      :busy -> {:error, "database is locked"}
+      result -> result
+    end
   rescue
     ArgumentError -> {:error, unreadable_value()}
   end

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- Security: when a failed statement makes SQLite roll the whole transaction back,
+  the adapter refuses the rest of that transaction (`:transaction_aborted`).
+  Before, later statements committed one by one, and the connection stayed
+  reserved for the process.
+- Security: external FTS5 search refuses text with unbalanced parentheses or
+  quotes, which could search columns outside the declared ones.
+- Security: a guarded foreign key takes only a literal value. The guard checked a
+  parameter of an expression, not the value that the expression stores.
+- Transaction control has no statement timeout; `busy_timeout` limits it. A lock
+  still held after `busy_timeout` is an error instead of an exit.
+- Waiting for a connection that another process owns ends after 15 seconds
+  (`config :selecto_db_sqlite, acquire_timeout: ms`).
+- Added `in_transaction?/1`.
 - Breaking: an assigned date or time is stored in UTC in one form, such as
   `2026-01-12T03:00:00`, and an epoch column gets its number. Before, text was
   stored as given, also with an offset, so comparisons missed it. Host-bound

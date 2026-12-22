@@ -737,3 +737,17 @@ finish its current work before cleanup completes. The adapter then restores the
 saved `query_only` setting and rolls back. If restoration fails, new operations
 refuse with `sqlite_connection_state_unavailable`; discard that connection.
 Catching the failure inside a transaction cannot commit or release its frame.
+
+A process waits at most 15 seconds for the owner, then gets a `:timeout_error`
+with category `:connection_acquire_timeout`. Set another limit with
+`config :selecto_db_sqlite, acquire_timeout: milliseconds`.
+
+`BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` and `RELEASE` ignore the statement
+timeout, since an interrupted one leaves its outcome unknown. The connection's
+`busy_timeout` alone limits how long they wait for the database lock.
+
+SQLite can end a whole transaction by itself when a statement fails, for example
+when a write is interrupted by its timeout. The adapter then refuses every
+further statement of that transaction (category `:transaction_aborted`), so none
+commits on its own. A `COMMIT` fails, a `ROLLBACK` succeeds, and either one ends
+the transaction and its ownership.

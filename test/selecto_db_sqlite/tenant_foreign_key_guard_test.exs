@@ -70,6 +70,35 @@ defmodule SelectoDBSQLite.TenantForeignKeyGuardTest do
     end
   end
 
+  # The guard checks the bound value: `project_id + 10` binds 10 and stores 80.
+  test "a guarded reference takes only a literal", %{connection: connection} do
+    literal = update!(80)
+
+    for value <- [
+          {:mutation,
+           {:add, [{:field, "project_id", :integer}, {:literal, 10, :integer}], :integer}},
+          {:context, :project_id},
+          70
+        ] do
+      command = %{
+        literal
+        | metadata: Map.put(literal.metadata, :field_types, %{project_id: :integer}),
+          assignments:
+            Enum.map(literal.assignments, fn
+              %{field: :project_id} = assignment -> %{assignment | value: value}
+              assignment -> assignment
+            end)
+      }
+
+      opts = [context: %{project_id: 70}]
+
+      assert {:error, %Error{type: :invalid_foreign_key_guard}} =
+               Adapter.execute_write_unsafe(connection, command, opts)
+    end
+
+    assert rows!(connection, "SELECT project_id FROM tasks") == [[70]]
+  end
+
   test "a tenant-7 write cannot reference tenant 8's parent", %{connection: connection} do
     assert {:error, %Error{type: :cardinality_mismatch, details: %{actual: 0}}} =
              Adapter.execute_write_unsafe(connection, insert!(80), [])

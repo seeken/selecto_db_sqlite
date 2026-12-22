@@ -5,6 +5,13 @@ defmodule SelectoDBSQLite.ConnectionOwner do
   # One monitored, reentrant lease spans each complete transaction, query guard
   # or raw BEGIN/SAVEPOINT. A per-process depth counter alone cannot establish
   # connection ownership. Callbacks still execute in their caller's process.
+  # SQLite can end a whole transaction by itself when a statement fails (an
+  # interrupted write, a full disk, ON CONFLICT ROLLBACK). Later statements
+  # would then commit one by one, so such a frame is marked aborted and takes
+  # nothing but the commands that unwind it.
+  @control_commands ["BEGIN", "COMMIT", "END", "ROLLBACK", "SAVEPOINT", "RELEASE"]
+  @acquire_timeout 15_000
+
   def run(connection, operation) do
     with :ok <- acquire(connection) do
       try do
@@ -15,9 +22,59 @@ defmodule SelectoDBSQLite.ConnectionOwner do
     end
   end
 
+  @doc "Takes the lease; refuses a frame that SQLite has already rolled back."
   def acquire(connection) do
+    case lease(connection) do
+      {:ok, :live} ->
+        :ok
+
+      {:ok, :aborted} ->
+        release(connection)
+        {:error, aborted_error()}
+
+      {:error, _reason} = error ->
+        error
+    end
+  end
+
+  # The coordinator times the wait itself: a caller that gave up on its own
+  # would stay queued and be granted a lease that it never releases.
+  defp lease(connection) do
     with {:ok, owner} <- coordinator(connection) do
-      GenServer.call(owner, {:acquire, self()}, :infinity)
+      GenServer.call(owner, {:acquire, self(), acquire_timeout()}, :infinity)
+    end
+  end
+
+  defp acquire_timeout do
+    case Application.get_env(:selecto_db_sqlite, :acquire_timeout, @acquire_timeout) do
+      timeout when is_integer(timeout) and timeout >= 0 -> timeout
+      _invalid -> @acquire_timeout
+    end
+  end
+
+  @doc """
+  How the calling process relates to the tracked transaction: `:held` (also
+  when aborted), `:other` when another process owns the connection, or `:none`.
+  """
+  def transaction(connection) do
+    case call(connection, {:transaction, self()}) do
+      relation when relation in [:held, :other, :none] -> relation
+      {:error, _unavailable} -> :none
+    end
+  end
+
+  @doc "Marks the caller's frame aborted when a failure ended its transaction."
+  def failed(connection), do: call(connection, {:failed, self(), nil})
+
+  @doc "The leading transaction-control keyword of a statement, or nil."
+  def control_command(sql) do
+    with [_, word] <-
+           Regex.run(~r/\A(?:\s|;|--[^\n]*(?:\n|\z)|\/\*[\s\S]*?\*\/)*+([A-Za-z]+)/, sql),
+         command = String.upcase(word, :ascii),
+         true <- command in @control_commands do
+      command
+    else
+      _ -> nil
     end
   end
 
@@ -38,17 +95,22 @@ defmodule SelectoDBSQLite.ConnectionOwner do
       end)
 
     try do
-      :ok = call(connection, {:watch_task, self(), task.pid, statement})
-      send(task.pid, :run)
+      case call(connection, {:watch_task, self(), task.pid, statement}) do
+        :ok ->
+          send(task.pid, :run)
 
-      case Task.yield(task, timeout) do
-        {:ok, _} = result ->
-          result
+          case Task.yield(task, timeout) do
+            {:ok, _} = result ->
+              result
 
-        nil ->
-          Exqlite.Sqlite3.interrupt(connection)
-          Task.shutdown(task)
-          nil
+            nil ->
+              Exqlite.Sqlite3.interrupt(connection)
+              Task.shutdown(task)
+              nil
+          end
+
+        {:error, _reason} = refused ->
+          {:ok, refused}
       end
     after
       if Process.alive?(task.pid) do
@@ -61,11 +123,26 @@ defmodule SelectoDBSQLite.ConnectionOwner do
   end
 
   def statement(connection, sql, operation) do
-    run(connection, fn ->
-      result = operation.()
-      if match?({:ok, _}, result), do: call(connection, {:statement, self(), sql})
-      result
-    end)
+    with {:ok, frame} <- lease(connection) do
+      try do
+        if frame == :aborted,
+          do: call(connection, {:unwind, self(), sql}),
+          else: tracked_statement(connection, sql, operation)
+      after
+        release(connection)
+      end
+    end
+  end
+
+  defp tracked_statement(connection, sql, operation) do
+    result = operation.()
+
+    case result do
+      {:ok, _} -> call(connection, {:statement, self(), sql})
+      _failure -> call(connection, {:failed, self(), sql})
+    end
+
+    result
   end
 
   def close(connection) do
@@ -95,17 +172,29 @@ defmodule SelectoDBSQLite.ConnectionOwner do
     do: {:ok, %{connection: connection, owner: nil, queue: :queue.new(), broken: false}}
 
   @impl true
-  def handle_call({:acquire, _pid}, _from, %{broken: true} = state),
+  def handle_call({:acquire, _pid, _timeout}, _from, %{broken: true} = state),
     do: {:reply, {:error, :sqlite_connection_state_unavailable}, state}
 
-  def handle_call({:acquire, pid}, _from, %{owner: %{pid: pid} = owner} = state),
-    do: {:reply, :ok, %{state | owner: %{owner | depth: owner.depth + 1}}}
+  def handle_call({:acquire, pid, _timeout}, _from, %{owner: %{pid: pid} = owner} = state) do
+    frame = if owner.aborted, do: :aborted, else: :live
+    {:reply, {:ok, frame}, %{state | owner: %{owner | depth: owner.depth + 1}}}
+  end
 
-  def handle_call({:acquire, pid}, _from, %{owner: nil} = state),
-    do: {:reply, :ok, grant(state, pid)}
+  def handle_call({:acquire, pid, _timeout}, _from, %{owner: nil} = state),
+    do: {:reply, {:ok, :live}, grant(state, pid)}
 
-  def handle_call({:acquire, pid}, from, state),
-    do: {:noreply, %{state | queue: :queue.in({pid, from}, state.queue)}}
+  def handle_call({:acquire, pid, timeout}, from, state) do
+    timer = Process.send_after(self(), {:acquire_timeout, from}, timeout)
+    {:noreply, %{state | queue: :queue.in({pid, from, timer}, state.queue)}}
+  end
+
+  def handle_call({:transaction, pid}, _from, %{owner: %{pid: pid} = owner} = state),
+    do: {:reply, if(tracked?(owner), do: :held, else: :none), state}
+
+  def handle_call({:transaction, _pid}, _from, %{owner: nil} = state),
+    do: {:reply, :none, state}
+
+  def handle_call({:transaction, _pid}, _from, state), do: {:reply, :other, state}
 
   def handle_call({:release, pid}, _from, %{owner: %{pid: pid} = owner} = state) do
     state = %{state | owner: %{owner | depth: owner.depth - 1}}
@@ -114,6 +203,42 @@ defmodule SelectoDBSQLite.ConnectionOwner do
 
   def handle_call({:statement, pid, sql}, _from, %{owner: %{pid: pid} = owner} = state),
     do: {:reply, :ok, %{state | owner: track_boundary(owner, sql)}}
+
+  def handle_call({:failed, pid, sql}, _from, %{owner: %{pid: pid} = owner} = state) do
+    owner =
+      cond do
+        not tracked?(owner) or in_transaction?(state.connection) -> owner
+        # A failed ROLLBACK that left no transaction has unwound the frame.
+        full_rollback?(owner, sql) -> track_boundary(owner, sql)
+        true -> %{owner | aborted: true}
+      end
+
+    {:reply, :ok, %{state | owner: owner}}
+  end
+
+  # The transaction is gone, so nothing here reaches SQLite: ROLLBACK confirms
+  # that, and every other command fails, a COMMIT included. The commands that
+  # close a frame still close it, so the lease ends with the last one.
+  def handle_call({:unwind, pid, sql}, _from, %{owner: %{pid: pid} = owner} = state) do
+    reply =
+      if full_rollback?(owner, sql),
+        do: {:ok, %{columns: [], rows: [], num_rows: 0, metadata: %{}}},
+        else: {:error, aborted_error()}
+
+    owner =
+      if control_command(sql) in ["COMMIT", "END", "ROLLBACK", "RELEASE"],
+        do: track_boundary(owner, sql),
+        else: owner
+
+    {:reply, reply, %{state | owner: %{owner | aborted: tracked?(owner)}}}
+  end
+
+  def handle_call(
+        {:watch_task, pid, _task, _statement},
+        _from,
+        %{owner: %{pid: pid, aborted: true}} = state
+      ),
+      do: {:reply, {:error, aborted_error()}, state}
 
   def handle_call(
         {:watch_task, pid, task, statement},
@@ -157,13 +282,23 @@ defmodule SelectoDBSQLite.ConnectionOwner do
     {:noreply, handoff(recover(state))}
   end
 
+  # A grant cancels the timer, but its message may already be on the way; the
+  # caller is then no longer queued and nothing is sent.
+  def handle_info({:acquire_timeout, from}, state) do
+    {expired, waiting} =
+      state.queue |> :queue.to_list() |> Enum.split_with(&(elem(&1, 1) == from))
+
+    for _entry <- expired, do: GenServer.reply(from, {:error, acquire_timeout_error()})
+    {:noreply, %{state | queue: :queue.from_list(waiting)}}
+  end
+
   def handle_info(_message, state), do: {:noreply, state}
 
   @impl true
   def terminate(_reason, state) do
     if state.owner, do: recover(state)
 
-    for {_pid, from} <- :queue.to_list(state.queue),
+    for {_pid, from, _timer} <- :queue.to_list(state.queue),
         do: GenServer.reply(from, {:error, :sqlite_connection_closed})
 
     :ok
@@ -177,6 +312,7 @@ defmodule SelectoDBSQLite.ConnectionOwner do
           monitor: Process.monitor(pid),
           depth: 1,
           begun: false,
+          aborted: false,
           savepoints: [],
           task: nil,
           statements: MapSet.new()
@@ -205,7 +341,8 @@ defmodule SelectoDBSQLite.ConnectionOwner do
       {:empty, _} ->
         state
 
-      {{:value, {pid, from}}, queue} ->
+      {{:value, {pid, from, timer}}, queue} ->
+        Process.cancel_timer(timer)
         state = %{state | queue: queue}
 
         cond do
@@ -217,7 +354,7 @@ defmodule SelectoDBSQLite.ConnectionOwner do
             handoff(state)
 
           true ->
-            GenServer.reply(from, :ok)
+            GenServer.reply(from, {:ok, :live})
             grant(state, pid)
         end
     end
@@ -256,10 +393,43 @@ defmodule SelectoDBSQLite.ConnectionOwner do
     end
   end
 
+  defp tracked?(owner), do: owner.begun or owner.savepoints != []
+
+  defp in_transaction?(connection),
+    do: Exqlite.Sqlite3.transaction_status(connection) == {:ok, :transaction}
+
+  # ROLLBACK, but not ROLLBACK TO a savepoint.
+  defp full_rollback?(_owner, nil), do: false
+
+  defp full_rollback?(owner, sql) do
+    control_command(sql) == "ROLLBACK" and
+      not tracked?(track_boundary(%{owner | begun: true}, sql))
+  end
+
+  defp aborted_error do
+    Selecto.Error.query_error(
+      "SQLite rolled the transaction back after a failed statement",
+      nil,
+      [],
+      %{adapter: :sqlite, category: :transaction_aborted}
+    )
+  end
+
+  defp acquire_timeout_error do
+    Selecto.Error.timeout_error("SQLite connection is held by another process", %{
+      adapter: :sqlite,
+      category: :connection_acquire_timeout
+    })
+  end
+
+  defp track_boundary(owner, sql) do
+    if control_command(sql), do: track_control(owner, sql), else: owner
+  end
+
   # Track successful transaction control routed through the adapter. Preserve
   # quoted names and skip comments between tokens (not inside quoted names).
   # Direct Exqlite calls are trusted host seams and require host serialization.
-  defp track_boundary(owner, sql) do
+  defp track_control(owner, sql) do
     tokens =
       Regex.scan(
         ~r/--[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/|"(?:[^"]|"")*"|'(?:[^']|'')*'|`(?:[^`]|``)*`|\[[^\]]*\]|[^\s;"'`\[\]\/-]+|[^\s;]/,

@@ -43,7 +43,9 @@ defmodule SelectoDBSQLite.ReadClockBucketsTest do
     for selector <- selectors do
       {sql, params} = base |> Selecto.select([selector]) |> Selecto.to_sql()
       refute sql =~ "CURRENT_"
-      assert Enum.any?(params, &(is_binary(&1) and String.starts_with?(&1, "2026-03-15")))
+      # The clock is a validated date, which core writes as a literal.
+      assert sql =~ "date('2026-03-15')"
+      refute Enum.any?(params, &(is_binary(&1) and &1 =~ "2026"))
     end
 
     assert {:ok, {[["Today"], ["Week"], ["Other"]], _, _}} =
