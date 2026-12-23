@@ -140,6 +140,7 @@ defmodule SelectoDBSQLite.UpsertCandidate do
          {:ok, _} <- WriteCompiler.compile(command, context: request.context) do
       :ok
     else
+      {:error, %Error{type: :invalid_value}} = error -> error
       _ -> pending()
     end
   end

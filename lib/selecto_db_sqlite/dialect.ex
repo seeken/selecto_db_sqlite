@@ -219,6 +219,12 @@ defmodule SelectoDBSQLite.Dialect do
           value = if operation.options[:json_value], do: json_value(column), else: column
           {:ok, ["json_group_array(", value, ")"]}
 
+        :json_object_agg ->
+          value = operation_field(operation, :value_sql, operation.value_field)
+          value = if operation.options[:json_value], do: json_value(value), else: value
+          key = operation_field(operation, :key_sql, operation.key_field)
+          {:ok, ["json_group_object(", key, ", ", value, ")"]}
+
         :json_value ->
           {:ok, json_value(operation_column(operation))}
 
@@ -314,6 +320,9 @@ defmodule SelectoDBSQLite.Dialect do
       SelectoDBSQLite.Adapter.quote_identifier(column)
     ]
   end
+
+  defp operation_field(%{options: options, table_alias: table_alias}, key, field),
+    do: Map.get(options, key) || operation_column(%{column: field, table_alias: table_alias})
 
   defp parse_operation_path(nil), do: []
 

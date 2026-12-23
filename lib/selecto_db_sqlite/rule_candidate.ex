@@ -133,6 +133,9 @@ defmodule SelectoDBSQLite.RuleCandidate do
   defp compatible?(kind, declared) when kind in ["decimal", "numeric"],
     do: Regex.match?(~r/\A(?:NUMERIC|DECIMAL)(?:\(\s*\d+\s*(?:,\s*\d+\s*)?\))?\z/, declared)
 
+  # No UUID reads as a number, so a column of the type UUID keeps its text.
+  defp compatible?("uuid", "UUID"), do: true
+
   defp compatible?(kind, declared)
        when kind in @text_kinds,
        do: not String.contains?(declared, "INT") and Regex.match?(~r/CHAR|CLOB|TEXT/, declared)

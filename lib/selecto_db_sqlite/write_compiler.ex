@@ -4,7 +4,7 @@ defmodule SelectoDBSQLite.WriteCompiler do
   alias Selecto.Builder.TimeText, as: TimeKinds
   alias Selecto.SQL.TypedParam
   alias Selecto.Write.{Batch, Command, Error, Preview}
-  alias SelectoDBSQLite.TimeText
+  alias SelectoDBSQLite.{TimeText, TypedValue}
 
   @spec preview(Command.t() | Batch.t(), keyword()) ::
           {:ok, Preview.t()} | {:error, Error.t()}
@@ -358,7 +358,7 @@ defmodule SelectoDBSQLite.WriteCompiler do
     assignments
     |> Enum.reduce_while({:ok, [], 0}, fn %{field: field, value: value},
                                           {:ok, compiled, offset} ->
-      with :ok <- validate_literal(field, value, opts),
+      with {:ok, value} <- stored_literal(field, value, opts),
            {:ok, compiled_value} <- compile_value(value, opts, offset) do
         assignment = %{
           field: field,
@@ -379,14 +379,21 @@ defmodule SelectoDBSQLite.WriteCompiler do
     end
   end
 
-  defp validate_literal(_field, {:literal, {:system, _clock}}, _opts), do: :ok
+  defp stored_literal(_field, {:literal, {:system, _clock}} = value, _opts), do: {:ok, value}
 
-  defp validate_literal(field, {:literal, value}, opts) when not is_struct(value, TypedParam) do
-    types = Keyword.get(opts, :mutation_field_types, %{})
-    SelectoDBSQLite.TypedValue.validate(field, Map.get(types, to_string(field)), value)
+  # A preview shows where the value of another row of the graph will be.
+  defp stored_literal(_field, {:literal, {:generated, _node, _row, _key}} = value, _opts),
+    do: {:ok, value}
+
+  defp stored_literal(field, {:literal, value}, opts) when not is_struct(value, TypedParam) do
+    type = opts |> Keyword.get(:mutation_field_types, %{}) |> Map.get(to_string(field))
+
+    with :ok <- TypedValue.validate(field, type, value),
+         {:ok, value} <- TypedValue.stored(field, type, value),
+         do: {:ok, {:literal, value}}
   end
 
-  defp validate_literal(_field, _value, _opts), do: :ok
+  defp stored_literal(_field, value, _opts), do: {:ok, value}
 
   # A guard proves the referenced row exists. A guard that names
   # `tenant_field` must also carry `tenant_value`; the referenced row must then
@@ -662,9 +669,9 @@ defmodule SelectoDBSQLite.WriteCompiler do
   end
 
   @doc false
-  # The predicate options a compiled command uses, for checks that evaluate
-  # its predicate outside the statement.
-  def predicate_opts(%Command{metadata: metadata}, opts), do: with_field_types(opts, metadata)
+  # The predicate options of a compiled command, or of a request for its stored
+  # row, for what evaluates its predicate outside the statement.
+  def predicate_opts(%{metadata: metadata}, opts), do: with_field_types(opts, metadata)
 
   defp exact_field?(field, opts), do: to_string(field) in Keyword.get(opts, :exact_fields, [])
 

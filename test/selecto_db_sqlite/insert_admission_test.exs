@@ -80,8 +80,8 @@ defmodule SelectoDBSQLite.InsertAdmissionTest do
     execute!(connection, "CREATE TABLE items (id INTEGER PRIMARY KEY, subject DECIMAL(12,2))")
     guard = {:lt, {:field, "subject"}, {:literal, 16}}
 
-    for value <- ["0x10", "NaN", "Inf", "01", "1e9999"] do
-      assert {:error, %Error{details: %{code: :query_rule_not_evaluable}}} =
+    for value <- ["0x10", "NaN", "Inf", "1e9999", "1e400"] do
+      assert {:error, %Error{type: :invalid_value}} =
                Adapter.execute_write_unsafe(connection, command(value, :decimal, guard))
     end
 

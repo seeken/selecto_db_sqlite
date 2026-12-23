@@ -4,7 +4,8 @@ defmodule SelectoDBSQLite.InsertAdmission do
   alias SelectoDBSQLite.{Adapter, TypedValue, WriteCompiler}
 
   @temporal_types ~w(date time naive_datetime utc_datetime)
-  @admitted_types ~w(integer bigint boolean string text decimal) ++ @temporal_types
+  @text_types ~w(string text uuid)
+  @admitted_types ~w(integer bigint boolean decimal) ++ @text_types ++ @temporal_types
 
   def enforce(
         connection,
@@ -166,7 +167,7 @@ defmodule SelectoDBSQLite.InsertAdmission do
       end)
 
     with true <- Enum.all?(required, &Map.has_key?(assignments, &1)),
-         {:ok, values} <- resolve_assignments(assignments, types, context) do
+         {:ok, values} <- resolve_assignments(assignments, required, types, context) do
       required
       |> Enum.sort()
       |> Enum.reduce_while({:ok, [], []}, fn field, {:ok, columns, params} ->
@@ -194,15 +195,16 @@ defmodule SelectoDBSQLite.InsertAdmission do
     end
   end
 
-  defp resolve_assignments(assignments, types, context) do
+  # Every value has to be one of its column's type. Only those that the guard reads
+  # also have to be ones that SQLite compares as it stores them.
+  defp resolve_assignments(assignments, required, types, context) do
     Enum.reduce_while(assignments, {:ok, %{}}, fn {field, expression}, {:ok, values} ->
       type = Map.get(types, field)
       kind = TypedValue.kind(type)
 
       with {:ok, value} <- resolve_value(expression, context),
-           :ok <-
-             if(kind in @temporal_types, do: TypedValue.validate(field, type, value), else: :ok),
-           true <- canonical?(kind, value) do
+           :ok <- TypedValue.validate(field, type, value),
+           true <- field not in required or canonical?(kind, value) do
         {:cont, {:ok, Map.put(values, field, value)}}
       else
         {:error, %Error{}} = error -> {:halt, error}
@@ -225,11 +227,12 @@ defmodule SelectoDBSQLite.InsertAdmission do
   defp canonical?(type, value) when type in ["string", "text"],
     do: is_binary(value) and String.valid?(value)
 
-  defp canonical?("decimal", %Decimal{} = value),
-    do: is_integer(value.coef) and finite_decimal?(value)
+  # Sixteen bytes are a raw UUID, which is not stored as text.
+  defp canonical?("uuid", value),
+    do: is_binary(value) and String.valid?(value) and byte_size(value) != 16
 
-  defp canonical?("decimal", value) when is_binary(value),
-    do: Regex.match?(~r/\A-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?\z/, value) and finite_decimal?(value)
+  defp canonical?("decimal", value) when is_struct(value, Decimal) or is_binary(value),
+    do: TypedValue.valid?("decimal", value)
 
   defp canonical?("decimal", value), do: is_integer(value) or is_float(value)
 
@@ -240,12 +243,6 @@ defmodule SelectoDBSQLite.InsertAdmission do
     do: TypedValue.valid?(type, value)
 
   defp canonical?(_, _), do: false
-
-  defp finite_decimal?(value) do
-    value |> Decimal.new() |> Decimal.to_float() |> is_float()
-  rescue
-    _ -> false
-  end
 
   defp storage_cast(type, %{declared_type: declaration} = column) do
     type = TypedValue.kind(type)
@@ -264,7 +261,11 @@ defmodule SelectoDBSQLite.InsertAdmission do
           Regex.match?(~r/\A(?:NUMERIC|DECIMAL)(?:\(\s*\d+\s*(?:,\s*\d+\s*)?\))?\z/, declaration) ->
         {:ok, "NUMERIC"}
 
-      type in ["string", "text" | @temporal_types] and
+      # No UUID reads as a number, so a column of the type UUID keeps its text.
+      type == "uuid" and declaration == "UUID" ->
+        {:ok, "TEXT"}
+
+      type in (@text_types ++ @temporal_types) and
         not String.contains?(declaration, "INT") and Regex.match?(~r/CHAR|CLOB|TEXT/, declaration) ->
         {:ok, "TEXT"}
 

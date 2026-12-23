@@ -34,6 +34,13 @@ defmodule SelectoDBSQLite.TimeText do
   def render(%TimeText{operation: :untag, expression: sql}, _selecto),
     do: {:ok, ["substr(", sql, ", ", to_string(@key_length + 1), ")"]}
 
+  # The key without the zeros that end it, as ISO text.
+  def render(%TimeText{operation: :canonical, kind: kind, expression: sql}, _selecto) do
+    zone = if kind == :instant, do: " || 'Z'", else: ""
+    text = ["replace(rtrim(rtrim(", key(kind, sql), ", '0'), '.'), ' ', 'T')", zone]
+    {:ok, ["ifnull(", text, ", ", sql, ")"]}
+  end
+
   def render(%TimeText{operation: :guard, kind: kind, values: [left, right]}, _selecto),
     do: {:ok, [same_days(kind, left, right), " AND ", same_days(kind, right, left)]}
 

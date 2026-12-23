@@ -653,7 +653,10 @@ defmodule SelectoDBSQLite.Adapter do
              opts
            ),
          {:ok, predicate} <-
-           WriteCompiler.compile_predicate(request.predicate, context: request.context),
+           WriteCompiler.compile_predicate(
+             request.predicate,
+             WriteCompiler.predicate_opts(request, context: request.context)
+           ),
          fields = request.fields |> Enum.map(&to_string/1) |> Enum.uniq() |> Enum.sort(),
          query =
            "SELECT #{witness_sql}, #{Enum.map_join(fields, ", ", &quote_identifier/1)} FROM " <>

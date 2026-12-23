@@ -24,7 +24,11 @@ defmodule SelectoDBSQLite.TypedWriteValuesTest do
     {:local, ~N[2026-02-28 09:30:00], "2026-02-28T09:30:00"},
     {:amount, "12.3400", 12.34},
     {:amount, Decimal.new("12.5"), 12.5},
-    {:amount, 12, 12}
+    {:amount, 12, 12},
+    {:amount, "1e3", 1000},
+    {:amount, "01", 1},
+    {:ref, "2b2b2b2b-2b2b-4b2b-8b2b-2b2b2b2b2b2b", "2b2b2b2b-2b2b-4b2b-8b2b-2b2b2b2b2b2b"},
+    {:uid, "2b2b2b2b-2b2b-4b2b-8b2b-2b2b2b2b2b2b", "2b2b2b2b-2b2b-4b2b-8b2b-2b2b2b2b2b2b"}
   ]
 
   @invalid [
@@ -40,7 +44,9 @@ defmodule SelectoDBSQLite.TypedWriteValuesTest do
     amount: "",
     amount: "NaN",
     amount: "Infinity",
-    amount: "0x10"
+    amount: "0x10",
+    amount: "1e400",
+    ref: "2b2b2b2b"
   ]
 
   setup do
@@ -51,7 +57,7 @@ defmodule SelectoDBSQLite.TypedWriteValuesTest do
       sql(
         db,
         "CREATE TABLE #{table} (id INTEGER PRIMARY KEY, #{parent}tenant_id TEXT, " <>
-          "note TEXT, starts TEXT, day TEXT, at TEXT, local TEXT, amount NUMERIC, code TEXT, UNIQUE (tenant_id, code))"
+          "note TEXT, starts TEXT, day TEXT, at TEXT, local TEXT, amount NUMERIC, ref TEXT, uid UUID, code TEXT, UNIQUE (tenant_id, code))"
       )
     end
 
@@ -67,18 +73,23 @@ defmodule SelectoDBSQLite.TypedWriteValuesTest do
     end
   end
 
+  test "a limited insert compares each value that an update takes", %{db: db} do
+    for {field, value, stored} <- @valid do
+      limited = &Map.put(&1, :required_filters, [{to_string(field), stored}])
+
+      assert {field, value, {:ok, _result}} =
+               {field, value, write(db, :insert, field, value, limited)}
+
+      assert {field, value, stored(db, :insert, field)} == {field, value, [[stored]]}
+    end
+  end
+
   test "a value that is none is refused before it is stored", %{db: db} do
     for write <- @writes, {field, value} <- @invalid do
       assert {write, field, value, {:error, error}} =
                {write, field, value, write(db, write, field, value)}
 
-      # A guarded insert has to compare the number first.
-      code =
-        if field == :amount and write in [:guarded_insert, :child_insert, :insert],
-          do: :query_rule_not_evaluable,
-          else: :invalid_value
-
-      assert {write, field, value, code(error)} == {write, field, value, code}
+      assert {write, field, value, code(error)} == {write, field, value, :invalid_value}
 
       assert {write, field, value, stored(db, write, field)} ==
                {write, field, value, untouched(write)}
@@ -222,7 +233,9 @@ defmodule SelectoDBSQLite.TypedWriteValuesTest do
         day: %{type: :date},
         at: %{type: :utc_datetime},
         local: %{type: :naive_datetime},
-        amount: %{type: :decimal}
+        amount: %{type: :decimal},
+        ref: %{type: :uuid},
+        uid: %{type: :uuid}
       })
 
     %{

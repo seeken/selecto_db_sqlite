@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- Fixed: a map or list of a JSON or array column is stored as JSON text. Before, a map
+  failed with `:transaction_failed`, and a list was stored as its joined elements, so
+  `["x"]` became `x`. A boolean of a JSON column is stored as `true` or `false`, not as
+  `1` or `0`. Look for such rows with `WHERE NOT json_valid(column)`.
+- Breaking: a write refuses, with `:invalid_value`, text that is no number for a float
+  column; any value but a boolean, 0 or 1 for a boolean one, so also the text `"true"`;
+  a fraction for an integer one; and an atom, date or time for a column of numbers or
+  booleans. A `:uuid` column takes only text. Before, SQLite stored them as they were.
+- Added: `json_object_agg`, as `json_group_object`. Before, it was refused.
+- Results change: set operations, `nullif`, a simple `case_select` and `DISTINCT` inside
+  an aggregate compare timestamps as times. See the changelog of selecto.
+- Security: the stored row that a data rule or a row revision reads before an update
+  is limited to the tenant and the host's limits exactly. Before, the column's
+  collation chose it, so the outcome of a rule told what a row of the tenant
+  `"ACME"` held to one of `"acme"`. The write itself was exact. Needs the matching
+  `selecto`.
+- Fixed: a limited insert takes values for `:uuid` columns, decimals written like
+  `1e3` or `01`, and values of any type for a column that the limit does not read.
+  Before, it was refused with `:query_rule_not_evaluable`, though an update took them.
+- Fixed: data rules work on a `:uuid` column declared `UUID`.
+- Changed refusal: a limited insert refuses text that is no decimal with
+  `:invalid_value`, as every other write does, before with `:query_rule_not_evaluable`.
+  Text such as `"1e400"`, which SQLite would store as an infinity, is refused too.
 - Results change: columns declared as a date-time compare by time, whatever ISO 8601
   form the text has, in reads and in the predicates of updates and deletes. Before,
   the text was compared: `~U[2024-01-01 00:00:00.000000Z]` missed a stored

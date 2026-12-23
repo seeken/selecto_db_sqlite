@@ -143,7 +143,7 @@ and certification fixture modules on the code path.
 | :boolean | INTEGER | 0/1 |
 | :date | TEXT | ISO8601 |
 | :datetime | TEXT | ISO8601 |
-| :json | TEXT | JSON string |
+| :json, :map, arrays | TEXT | JSON text; a map or list is encoded, text is stored as given |
 | :uuid | TEXT | String |
 | :binary | BLOB | Binary |
 
@@ -208,12 +208,14 @@ and correlated LATERAL subqueries remain unsupported.
 
 A column declared as a date-time can hold any ISO 8601 form: `2024-01-15 09:00`,
 `2024-01-15T09:00:00.250Z` and `2024-01-15T10:00:00+01:00` alike. Filters, joins,
-sorting, grouping, `min`, `max` and windows compare the time, with an offset counted
+sorting, grouping, `min`, `max`, windows, set operations, `nullif`, a simple CASE and
+DISTINCT inside an aggregate compare the time, with an offset counted
 for `utc_datetime` and ignored for `naive_datetime`. Text that is no time is sorted as
 NULL and matches no comparison. A filter bounds the column by day as well, so
 an index on it is used; sorting, grouping, `min` and `max` compute the time of every
-row. DISTINCT, set operations and unique constraints compare the text as it is
-stored, so write one form where these matter.
+row, and so do the set operations. A row of `UNION`, `INTERSECT` or `EXCEPT` shows the
+text of the left query, and a distinct aggregate shows ISO text. Unique constraints
+compare the text as it is stored, so write one form where these matter.
 
 Datetime operations accept UTC storage and output zones, including Unix seconds
 and milliseconds. ISO weeks use the ISO year at January/December boundaries,
