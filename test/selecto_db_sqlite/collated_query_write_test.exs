@@ -35,6 +35,80 @@ defmodule SelectoDBSQLite.CollatedQueryWriteTest do
     end
   end
 
+  # An insert has no row to find: the query must show the one that it leaves.
+  test "an insert is admitted when its query shows the new row", %{db: db} do
+    for collation <- ["NOCASE", "RTRIM"],
+        :ok <- [collate(db, collation)],
+        {host, engine} <- engines(db),
+        {caller, filter} <- filters(),
+        site <- ["acme", "ACME", "beta", "acme "] do
+      query = Selecto.filter(engine, filter)
+
+      sql(db, "DELETE FROM collated_sites")
+      sql(db, "INSERT INTO collated_sites VALUES (1, '#{site}', 0)")
+      shown = read(query)
+
+      sql(db, "DELETE FROM collated_sites")
+      result = insert(site, [query], engine)
+      stored = db |> sql("SELECT id FROM collated_sites") |> List.flatten()
+
+      assert {host, caller, site, stored} == {host, caller, site, shown}
+      assert {host, caller, site, elem(result, 0)} == {host, caller, site, outcome(shown)}
+    end
+  end
+
+  test "an insert outside a host's limit is refused, whatever the caller filters by", %{db: db} do
+    for collation <- ["NOCASE", "RTRIM"],
+        :ok <- [collate(db, collation)],
+        {host, engine} <- exact_engines(db),
+        filter <- [{"site", "acme"}, {"site", {:in, ["acme", "ACME"]}}, {"site", {:!=, "x"}}] do
+      caller = engine.domain |> Selecto.configure!(db, adapter: Adapter) |> Selecto.filter(filter)
+
+      for {guards, queries} <- [
+            one: [Selecto.filter(engine, filter)],
+            host_first: [engine, caller],
+            caller_first: [caller, engine]
+          ],
+          site <- ["ACME", "Acme", "acme ", "ácme"] do
+        sql(db, "DELETE FROM collated_sites")
+
+        result = insert(site, queries, engine)
+
+        assert {host, filter, guards, site, elem(result, 0)} ==
+                 {host, filter, guards, site, :error}
+
+        assert sql(db, "SELECT id FROM collated_sites") == []
+      end
+
+      sql(db, "DELETE FROM collated_sites")
+      assert {:ok, _result} = insert("acme", [engine, caller], engine)
+    end
+  end
+
+  defp insert(site, queries, engine) do
+    write =
+      SelectoUpdato.new(engine.domain)
+      |> SelectoUpdato.insert(%{"id" => 1, "site" => site, "touched" => 0})
+
+    queries
+    |> Enum.reduce(write, &SelectoUpdato.enforce_query(&2, &1))
+    |> SelectoUpdato.execute(engine)
+  end
+
+  defp collate(db, collation) do
+    sql(db, "DROP TABLE collated_sites")
+
+    sql(
+      db,
+      "CREATE TABLE collated_sites (id INTEGER PRIMARY KEY, site TEXT COLLATE #{collation}, touched INTEGER)"
+    )
+
+    :ok
+  end
+
+  defp outcome([]), do: :error
+  defp outcome(_shown), do: :ok
+
   test "a write's own filters compare like those of a query", %{db: db} do
     for {host, engine} <- engines(db),
         filter <- [{"site", "acme"}, {"site", "!=", "acme"}, {"site", :in, ["acme", "beta"]}] do
@@ -118,7 +192,8 @@ defmodule SelectoDBSQLite.CollatedQueryWriteTest do
       unequal: {"site", {:!=, "acme"}},
       not_in: {"site", {:not_in, ["acme", "x"]}},
       not_equal: {:not, {"site", "acme"}},
-      or: {:or, [{"site", {:!=, "ACME"}}, {"id", 9}]}
+      or: {:or, [{"site", {:!=, "ACME"}}, {"id", 9}]},
+      other: {"site", "ACME"}
     ]
   end
 
@@ -134,6 +209,16 @@ defmodule SelectoDBSQLite.CollatedQueryWriteTest do
       same: Selecto.Tenant.host_filter(engine, {"site", "acme"}),
       same_unequal: Selecto.Tenant.host_filter(engine, {"site", {:!=, "acme"}}),
       required_unequal: Selecto.Tenant.require_tenant_filter(engine, {"site", {:!=, "acme"}}),
+      # The host's condition on its own in a group is not the caller's equal one.
+      any_of: Selecto.Tenant.host_filter(engine, {:or, [{"site", "acme"}, {"site", "beta"}]}),
+      all_of:
+        Selecto.Tenant.host_filter(engine, {:and, [{"site", "acme"}, {"site", {:!=, "x"}}]}),
+      none_of: Selecto.Tenant.host_filter(engine, {:not, {:or, [{"site", "ACME"}, {"id", 9}]}}),
+      not_all_of:
+        Selecto.Tenant.host_filter(
+          engine,
+          {:not, {:and, [{"site", {:!=, "acme"}}, {"id", {:!=, 9}}]}}
+        ),
       same_not: Selecto.Tenant.host_filter(engine, {:not, {"site", "acme"}}),
       domain:
         Selecto.configure!(Map.put(domain(), :required_filters, [{"site", {:!=, "beta"}}]), db,
@@ -195,10 +280,15 @@ defmodule SelectoDBSQLite.CollatedQueryWriteTest do
       joins: %{},
       writes: %{
         operations: %{
+          insert: %{enabled: true},
           update: %{enabled: true, bulk: true},
           delete: %{enabled: true, bulk: true}
         },
-        fields: %{touched: %{updatable: true}}
+        fields: %{
+          id: %{insertable: true},
+          site: %{insertable: true},
+          touched: %{insertable: true, updatable: true}
+        }
       }
     }
   end

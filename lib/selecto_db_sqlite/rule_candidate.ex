@@ -1,7 +1,10 @@
 defmodule SelectoDBSQLite.RuleCandidate do
   @moduledoc false
   alias Selecto.Write.{Error, RecordState, RuleCandidateRequest}
-  alias SelectoDBSQLite.{Adapter, InsertAdmission}
+  alias SelectoDBSQLite.{Adapter, InsertAdmission, TypedValue}
+
+  # The types whose values SQLite holds as text.
+  @text_kinds ~w(string text uuid date time naive_datetime utc_datetime)
 
   @declaration ~r/\A[A-Z][A-Z0-9_]*(?:\(\s*\d+\s*(?:,\s*\d+\s*)?\))?\z/
 
@@ -42,7 +45,7 @@ defmodule SelectoDBSQLite.RuleCandidate do
       |> Enum.sort()
       |> Enum.reduce_while({:ok, [], [], []}, fn {field, value},
                                                  {:ok, fields, definitions, params} ->
-        kind = Map.fetch!(types, field)
+        kind = types |> Map.fetch!(field) |> TypedValue.kind()
 
         with %{hidden: 0} = column <- Map.get(schema, field),
              true <- Regex.match?(@declaration, column.declared_type) do
@@ -131,7 +134,7 @@ defmodule SelectoDBSQLite.RuleCandidate do
     do: Regex.match?(~r/\A(?:NUMERIC|DECIMAL)(?:\(\s*\d+\s*(?:,\s*\d+\s*)?\))?\z/, declared)
 
   defp compatible?(kind, declared)
-       when kind in ["string", "text", "uuid", "date", "naive_datetime", "utc_datetime"],
+       when kind in @text_kinds,
        do: not String.contains?(declared, "INT") and Regex.match?(~r/CHAR|CLOB|TEXT/, declared)
 
   defp compatible?(_, _), do: false
@@ -139,6 +142,7 @@ defmodule SelectoDBSQLite.RuleCandidate do
   defp parameter(_, nil), do: {:ok, nil}
   defp parameter(_, %Decimal{} = value), do: {:ok, Decimal.to_string(value, :normal)}
   defp parameter(_, %Date{} = value), do: {:ok, Date.to_iso8601(value)}
+  defp parameter(_, %Time{} = value), do: {:ok, Time.to_iso8601(value)}
   defp parameter(_, %NaiveDateTime{} = value), do: {:ok, NaiveDateTime.to_iso8601(value)}
   defp parameter(_, %DateTime{} = value), do: {:ok, DateTime.to_iso8601(value)}
 
@@ -232,8 +236,7 @@ defmodule SelectoDBSQLite.RuleCandidate do
     do: {:ok, Decimal.from_float(value)}
 
   defp scalar(kind, value)
-       when kind in ["string", "text", "uuid", "date", "naive_datetime", "utc_datetime"] and
-              is_binary(value),
+       when kind in @text_kinds and is_binary(value),
        do: {:ok, value}
 
   defp scalar(_, _), do: :error

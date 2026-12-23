@@ -105,7 +105,7 @@ defmodule SelectoDBSQLite.WriteCompiler do
     with {:ok, assignments} <- compile_assignments(command.assignments, opts),
          :ok <- require_assignments(assignments, :update),
          {:ok, predicate} <-
-           compile_command_predicate(command, opts, assignment_parameter_count(assignments)),
+           compile_predicate(command.predicate, opts, assignment_parameter_count(assignments)),
          {:ok, guards} <- compile_foreign_key_guards(command.metadata, assignments),
          {:ok, returning} <- compile_returning(command.returning) do
       {columns, values, assignment_params} = assignment_parts(assignments)
@@ -133,7 +133,7 @@ defmodule SelectoDBSQLite.WriteCompiler do
   defp compile_delete(command, opts) do
     opts = with_field_types(opts, command.metadata)
 
-    with {:ok, predicate} <- compile_command_predicate(command, opts, 0),
+    with {:ok, predicate} <- compile_predicate(command.predicate, opts, 0),
          {:ok, returning} <- compile_returning(command.returning) do
       {:ok,
        %{
@@ -145,22 +145,31 @@ defmodule SelectoDBSQLite.WriteCompiler do
   end
 
   @doc false
-  def compile_predicate(predicate, opts \\ [], offset \\ 0)
+  # The caller's own conditions (`metadata.caller_predicates`) keep the column's
+  # collation, as in a read, beside the host's on the same column.
+  def compile_predicate(predicate, opts \\ [], offset \\ 0) do
+    opts =
+      if predicate in Keyword.get(opts, :caller_predicates, []),
+        do: Keyword.put(opts, :exact_fields, []),
+        else: opts
 
-  def compile_predicate({:and, predicates}, opts, offset) when is_list(predicates),
+    compile_condition(predicate, opts, offset)
+  end
+
+  defp compile_condition({:and, predicates}, opts, offset) when is_list(predicates),
     do: compile_predicate_list(predicates, " AND ", opts, offset)
 
-  def compile_predicate({:or, predicates}, opts, offset) when is_list(predicates),
-    do: compile_predicate_list(predicates, " OR ", opts, offset)
+  defp compile_condition({:or, predicates}, opts, offset) when is_list(predicates),
+    do: compile_predicate_list(predicates, " OR ", group_opts(opts), offset)
 
-  def compile_predicate({:not, predicate}, opts, offset) do
-    with {:ok, compiled} <- compile_predicate(predicate, opts, offset) do
+  defp compile_condition({:not, predicate}, opts, offset) do
+    with {:ok, compiled} <- compile_predicate(predicate, group_opts(opts), offset) do
       {:ok, %{text: "NOT (#{compiled.text})", params: compiled.params}}
     end
   end
 
-  def compile_predicate({:in, {:field, field}, values}, opts, offset)
-      when is_list(values) and values != [] do
+  defp compile_condition({:in, {:field, field}, values}, opts, offset)
+       when is_list(values) and values != [] do
     values
     |> Enum.reduce_while({:ok, [], offset}, fn value, {:ok, compiled, next} ->
       case compile_value(value, opts, next) do
@@ -194,8 +203,8 @@ defmodule SelectoDBSQLite.WriteCompiler do
     end
   end
 
-  def compile_predicate({operator, {:field, field}, value}, opts, offset)
-      when operator in [:eq, :neq, :gt, :gte, :lt, :lte] do
+  defp compile_condition({operator, {:field, field}, value}, opts, offset)
+       when operator in [:eq, :neq, :gt, :gte, :lt, :lte] do
     with {:ok, compiled} <- compile_value(value, opts, offset) do
       operator_text = %{eq: "=", neq: "!=", gt: ">", gte: ">=", lt: "<", lte: "<="}[operator]
       column = quote_field(field, opts)
@@ -210,13 +219,13 @@ defmodule SelectoDBSQLite.WriteCompiler do
     end
   end
 
-  def compile_predicate({:is_null, {:field, field}}, opts, _offset),
+  defp compile_condition({:is_null, {:field, field}}, opts, _offset),
     do: {:ok, %{text: "#{quote_field(field, opts)} IS NULL", params: []}}
 
-  def compile_predicate({:not_null, {:field, field}}, opts, _offset),
+  defp compile_condition({:not_null, {:field, field}}, opts, _offset),
     do: {:ok, %{text: "#{quote_field(field, opts)} IS NOT NULL", params: []}}
 
-  def compile_predicate(predicate, _opts, _offset) do
+  defp compile_condition(predicate, _opts, _offset) do
     {:error,
      Error.new(:invalid_predicate, "unsupported portable SQLite predicate",
        details: %{predicate: predicate}
@@ -261,20 +270,19 @@ defmodule SelectoDBSQLite.WriteCompiler do
     assignments
     |> Enum.reduce_while({:ok, [], 0}, fn %{field: field, value: value},
                                           {:ok, compiled, offset} ->
-      case compile_value(value, opts, offset) do
-        {:ok, compiled_value} ->
-          assignment = %{
-            field: field,
-            column: quote_identifier(field),
-            text: cast_assignment(compiled_value.text, field, opts),
-            params: compiled_value.params,
-            literal?: match?({:literal, _}, value)
-          }
+      with :ok <- validate_literal(field, value, opts),
+           {:ok, compiled_value} <- compile_value(value, opts, offset) do
+        assignment = %{
+          field: field,
+          column: quote_identifier(field),
+          text: cast_assignment(compiled_value.text, field, opts),
+          params: compiled_value.params,
+          literal?: match?({:literal, _}, value)
+        }
 
-          {:cont, {:ok, [assignment | compiled], offset + length(compiled_value.params)}}
-
-        {:error, _} = error ->
-          {:halt, error}
+        {:cont, {:ok, [assignment | compiled], offset + length(compiled_value.params)}}
+      else
+        {:error, _} = error -> {:halt, error}
       end
     end)
     |> case do
@@ -282,6 +290,15 @@ defmodule SelectoDBSQLite.WriteCompiler do
       error -> error
     end
   end
+
+  defp validate_literal(_field, {:literal, {:system, _clock}}, _opts), do: :ok
+
+  defp validate_literal(field, {:literal, value}, opts) when not is_struct(value, TypedParam) do
+    types = Keyword.get(opts, :mutation_field_types, %{})
+    SelectoDBSQLite.TypedValue.validate(field, Map.get(types, to_string(field)), value)
+  end
+
+  defp validate_literal(_field, _value, _opts), do: :ok
 
   # A guard proves the referenced row exists. A guard that names
   # `tenant_field` must also carry `tenant_value`; the referenced row must then
@@ -372,16 +389,9 @@ defmodule SelectoDBSQLite.WriteCompiler do
   defp any_of([text]), do: text
   defp any_of(texts), do: "(#{Enum.join(texts, " OR ")})"
 
-  defp compile_command_predicate(%Command{predicate: predicate}, opts, offset),
-    do: compile_predicate(predicate, predicate_scope(predicate, opts), offset)
-
-  # The caller's own conditions (`metadata.caller_predicates`) keep the column's
-  # collation, as in a read, beside the host's on the same column.
-  defp predicate_scope(predicate, opts) do
-    if predicate in Keyword.get(opts, :caller_predicates, []),
-      do: Keyword.put(opts, :exact_fields, []),
-      else: opts
-  end
+  # The caller's conditions stand beside the host's. An equal one inside :or or
+  # :not is a part of a condition of the host.
+  defp group_opts(opts), do: Keyword.delete(opts, :caller_predicates)
 
   defp compile_predicate_list([], _separator, _opts, _offset),
     do: {:error, Error.new(:invalid_predicate, "boolean predicate groups must not be empty")}
@@ -389,7 +399,7 @@ defmodule SelectoDBSQLite.WriteCompiler do
   defp compile_predicate_list(predicates, separator, opts, offset) do
     predicates
     |> Enum.reduce_while({:ok, [], [], offset}, fn predicate, {:ok, texts, params, next} ->
-      case compile_predicate(predicate, predicate_scope(predicate, opts), next) do
+      case compile_predicate(predicate, opts, next) do
         {:ok, compiled} ->
           {:cont,
            {:ok, [compiled.text | texts], params ++ compiled.params,

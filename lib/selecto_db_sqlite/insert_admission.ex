@@ -1,7 +1,10 @@
 defmodule SelectoDBSQLite.InsertAdmission do
   @moduledoc false
   alias Selecto.Write.{Command, Error}
-  alias SelectoDBSQLite.{Adapter, WriteCompiler}
+  alias SelectoDBSQLite.{Adapter, TypedValue, WriteCompiler}
+
+  @temporal_types ~w(date time naive_datetime utc_datetime)
+  @admitted_types ~w(integer bigint boolean string text decimal) ++ @temporal_types
 
   def enforce(
         connection,
@@ -24,8 +27,11 @@ defmodule SelectoDBSQLite.InsertAdmission do
            Adapter.execute(connection, sql, guard.params ++ candidate.params, opts) do
       if allowed == 1, do: :ok, else: denied(:query_rule_violation)
     else
-      {:error, %Error{type: :query_enforcement}} = error -> error
-      _ -> denied(:query_rule_not_evaluable)
+      {:error, %Error{type: type}} = error when type in [:query_enforcement, :invalid_value] ->
+        error
+
+      _ ->
+        denied(:query_rule_not_evaluable)
     end
   rescue
     _ -> denied(:query_rule_not_evaluable)
@@ -183,16 +189,23 @@ defmodule SelectoDBSQLite.InsertAdmission do
         error -> error
       end
     else
+      {:error, %Error{}} = error -> error
       _ -> denied(:query_rule_not_evaluable)
     end
   end
 
   defp resolve_assignments(assignments, types, context) do
     Enum.reduce_while(assignments, {:ok, %{}}, fn {field, expression}, {:ok, values} ->
+      type = Map.get(types, field)
+      kind = TypedValue.kind(type)
+
       with {:ok, value} <- resolve_value(expression, context),
-           true <- canonical?(Map.get(types, field), value) do
+           :ok <-
+             if(kind in @temporal_types, do: TypedValue.validate(field, type, value), else: :ok),
+           true <- canonical?(kind, value) do
         {:cont, {:ok, Map.put(values, field, value)}}
       else
+        {:error, %Error{}} = error -> {:halt, error}
         _ -> {:halt, denied(:query_rule_not_evaluable)}
       end
     end)
@@ -202,55 +215,29 @@ defmodule SelectoDBSQLite.InsertAdmission do
   defp resolve_value({:context, key}, context), do: Map.fetch(context, key)
   defp resolve_value(_, _), do: :error
 
-  defp canonical?(type, nil),
-    do:
-      type in [
-        :integer,
-        :bigint,
-        :boolean,
-        :string,
-        :text,
-        :decimal,
-        :date,
-        :naive_datetime,
-        :utc_datetime,
-        "integer",
-        "bigint",
-        "boolean",
-        "string",
-        "text",
-        "decimal",
-        "date",
-        "naive_datetime",
-        "utc_datetime"
-      ]
+  defp canonical?(type, nil), do: type in @admitted_types
 
-  defp canonical?(type, value) when type in [:integer, :bigint, "integer", "bigint"],
+  defp canonical?(type, value) when type in ["integer", "bigint"],
     do: is_integer(value) and value in -9_223_372_036_854_775_808..9_223_372_036_854_775_807
 
-  defp canonical?(type, value) when type in [:boolean, "boolean"], do: is_boolean(value)
+  defp canonical?("boolean", value), do: is_boolean(value)
 
-  defp canonical?(type, value) when type in [:string, :text, "string", "text"],
+  defp canonical?(type, value) when type in ["string", "text"],
     do: is_binary(value) and String.valid?(value)
 
-  defp canonical?(type, %Decimal{} = value) when type in [:decimal, "decimal"],
+  defp canonical?("decimal", %Decimal{} = value),
     do: is_integer(value.coef) and finite_decimal?(value)
 
-  defp canonical?(type, value) when type in [:decimal, "decimal"] and is_binary(value),
+  defp canonical?("decimal", value) when is_binary(value),
     do: Regex.match?(~r/\A-?(?:0|[1-9][0-9]*)(?:\.[0-9]+)?\z/, value) and finite_decimal?(value)
 
-  defp canonical?(type, value) when type in [:decimal, "decimal"],
-    do: is_integer(value) or is_float(value)
+  defp canonical?("decimal", value), do: is_integer(value) or is_float(value)
 
-  defp canonical?(type, value) when type in [:date, "date"] and is_binary(value),
-    do: match?({:ok, _}, Date.from_iso8601(value))
-
-  defp canonical?(type, value)
-       when type in [:naive_datetime, "naive_datetime"] and is_binary(value),
-       do: match?({:ok, _}, NaiveDateTime.from_iso8601(value))
-
-  defp canonical?(type, value) when type in [:utc_datetime, "utc_datetime"] and is_binary(value),
+  defp canonical?("utc_datetime", value) when is_binary(value),
     do: match?({:ok, _, 0}, DateTime.from_iso8601(value))
+
+  defp canonical?(type, value) when type in @temporal_types,
+    do: TypedValue.valid?(type, value)
 
   defp canonical?(_, _), do: false
 
@@ -261,33 +248,23 @@ defmodule SelectoDBSQLite.InsertAdmission do
   end
 
   defp storage_cast(type, %{declared_type: declaration} = column) do
+    type = TypedValue.kind(type)
+
     cond do
       column.collation not in ["BINARY", "NOCASE", "RTRIM"] ->
         :error
 
-      type in [:integer, :bigint, "integer", "bigint"] and String.contains?(declaration, "INT") ->
+      type in ["integer", "bigint"] and String.contains?(declaration, "INT") ->
         {:ok, "INTEGER"}
 
-      type in [:boolean, "boolean"] and
-          (String.contains?(declaration, "INT") or declaration == "BOOLEAN") ->
+      type == "boolean" and (String.contains?(declaration, "INT") or declaration == "BOOLEAN") ->
         {:ok, "INTEGER"}
 
-      type in [:decimal, "decimal"] and
+      type == "decimal" and
           Regex.match?(~r/\A(?:NUMERIC|DECIMAL)(?:\(\s*\d+\s*(?:,\s*\d+\s*)?\))?\z/, declaration) ->
         {:ok, "NUMERIC"}
 
-      type in [
-        :string,
-        :text,
-        :date,
-        :naive_datetime,
-        :utc_datetime,
-        "string",
-        "text",
-        "date",
-        "naive_datetime",
-        "utc_datetime"
-      ] and
+      type in ["string", "text" | @temporal_types] and
         not String.contains?(declaration, "INT") and Regex.match?(~r/CHAR|CLOB|TEXT/, declaration) ->
         {:ok, "TEXT"}
 

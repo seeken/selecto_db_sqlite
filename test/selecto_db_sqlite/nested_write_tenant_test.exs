@@ -84,6 +84,36 @@ defmodule SelectoDBSQLite.NestedWriteTenantTest do
         end
       end
 
+      test "checks of a collection count none of another tenant's children", %{
+        db: db,
+        other: other
+      } do
+        create = %{"mode" => "delta", "create" => [%{"tenant_id" => "acme", "note" => "new"}]}
+        delete = %{"mode" => "delta", "delete" => [%{"id" => 1}]}
+
+        for {checks, attrs, allowed?} <- [
+              {%{rules: [[count: [max: 2]]]}, create, true},
+              {%{rules: [[count: [max: 1]]]}, create, false},
+              {%{write: %{max_items: 2}}, create, true},
+              {%{write: %{max_items: 1}}, create, false},
+              {%{write: %{min_items: 1}}, create, true},
+              {%{write: %{min_items: 1}}, delete, false},
+              {%{write: %{unique_by: [[:note]]}}, create, true}
+            ] do
+          reset(db, "lines", [{1, "acme"}, {2, other}, {3, other}])
+
+          domain =
+            update_in(tenant_domain(), [:writes, :relationships, :lines], fn lines ->
+              Map.merge(lines, checks, fn :write, old, new -> Map.merge(old, new) end)
+            end)
+
+          result = update(engine(db, domain), %{"lines" => attrs})
+          expected = if allowed?, do: :ok, else: :violation
+          assert {checks, attrs, outcome(result)} == {checks, attrs, expected}
+          assert rows(db, "lines", other) == [[2, "old"], [3, "old"]]
+        end
+      end
+
       test "a required filter of the child's domain limits it alike", %{db: db, other: other} do
         sql(
           db,
@@ -303,7 +333,6 @@ defmodule SelectoDBSQLite.NestedWriteTenantTest do
       same = %{"mode" => "delta", "create" => [new.("S1")]}
       delete = %{"mode" => "delta", "delete" => [%{"id" => 2}]}
       site = %{tenant_id: "acme", required_filters: [{"site_id", "S1"}]}
-      text = Map.new(~w(tenant_id site_id), &{&1, %{type: "text"}})
 
       for {limit, tenant} <- tenant_limits(site),
           {^tenant, checks, attrs, allowed?} <- [
@@ -326,7 +355,7 @@ defmodule SelectoDBSQLite.NestedWriteTenantTest do
         reset_sites(db)
         sql(db, "UPDATE orders SET site_id = 'S1'")
         engine = domain |> unscoped(limit) |> configure(db) |> limit(limit, tenant)
-        result = update(engine, attrs, column_metadata: %{"lines" => text})
+        result = update(engine, attrs)
 
         assert {limit, checks, attrs, outcome(result)} ==
                  {limit, checks, attrs, if(allowed?, do: :ok, else: :violation)}
@@ -337,7 +366,6 @@ defmodule SelectoDBSQLite.NestedWriteTenantTest do
     test "checks of an omitted collection see only the tenant's children" do
       db = open("BINARY")
       site = %{tenant_id: "acme", required_filters: [{"site_id", "S1"}]}
-      text = Map.new(~w(tenant_id site_id), &{&1, %{type: "text"}})
       lines = %{"mode" => "delta", "update" => [%{"id" => 1, "note" => "new"}]}
       path = [:writes, :relationships, :lines, :domain, :writes, :relationships, :parts, :write]
 
@@ -359,7 +387,7 @@ defmodule SelectoDBSQLite.NestedWriteTenantTest do
           |> unscoped(limit)
           |> configure(db)
           |> limit(limit, tenant)
-          |> update(%{"lines" => lines}, column_metadata: %{"parts" => text})
+          |> update(%{"lines" => lines})
 
         assert {limit, bounds, outcome(result)} == {limit, bounds, expected}
       end

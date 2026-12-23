@@ -689,7 +689,7 @@ defmodule SelectoDBSQLite.Adapter do
              child_schema,
              opts
            ),
-         {:ok, child_scope} <- compile_candidate_scope(request.scope_predicate, request.context),
+         {:ok, child_scope} <- compile_candidate_scope(request),
          {:ok, predicate} <-
            WriteCompiler.compile_predicate(
              request.parent_command.predicate,
@@ -719,7 +719,12 @@ defmodule SelectoDBSQLite.Adapter do
            ),
          :ok <- candidate_bound(child_result, request.max_rows) do
       {:ok,
-       %CandidateState{rows: result_rows(child_result), complete?: true, protection: :locked}}
+       %CandidateState{
+         rows: result_rows(child_result),
+         complete?: true,
+         protection: :locked,
+         revision: %{scope_predicate: request.scope_predicate}
+       }}
     end
   end
 
@@ -791,10 +796,27 @@ defmodule SelectoDBSQLite.Adapter do
             details: %{code: :required_data_rule_pending}
           )}
 
-  defp compile_candidate_scope(nil, _context), do: {:ok, %{text: "", params: []}}
+  defp compile_candidate_scope(%CandidateRequest{scope_predicate: nil}),
+    do: {:ok, %{text: "", params: []}}
 
-  defp compile_candidate_scope(predicate, context),
-    do: WriteCompiler.compile_predicate(predicate, context: context)
+  # Only the tenant and the host's own limits make up this scope, so each of its
+  # fields compares as it is stored.
+  defp compile_candidate_scope(%CandidateRequest{scope_predicate: scope} = request) do
+    metadata = %{tenant_fields: predicate_fields(scope), field_types: request.field_types}
+    command = %{request.parent_command | metadata: metadata}
+    opts = WriteCompiler.predicate_opts(command, context: request.context)
+    WriteCompiler.compile_predicate(scope, opts)
+  end
+
+  defp predicate_fields({:field, field}), do: [to_string(field)]
+
+  defp predicate_fields(predicate) when is_tuple(predicate),
+    do: predicate |> Tuple.to_list() |> predicate_fields()
+
+  defp predicate_fields(predicates) when is_list(predicates),
+    do: Enum.flat_map(predicates, &predicate_fields/1)
+
+  defp predicate_fields(_value), do: []
 
   defp relation_storage_schema(connection, relation, opts) do
     case String.split(to_string(relation), ".") do

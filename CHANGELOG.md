@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+- Security: a host's limit inside an `or` or `not` compares text as it is stored,
+  also when the caller filters by one of the same conditions. Before, an update or
+  delete could reach rows that differ from the limit in case or trailing spaces.
+- Security: the children that a nested write checks are limited to the tenant and
+  the host's limits exactly. Before, the column's collation chose them.
+- Results change: an insert that a query limits compares text in the query's
+  ordinary filters under the column's collation. Before, it compared them exactly
+  and refused `"ACTIVE"` for a `NOCASE` column filtered by `"active"`.
+- Breaking: a write refuses text that is no time, date, decimal or integer for a
+  column of that type, and `NaN` or `Infinity` for a decimal, with
+  `:invalid_value`. Before, an update stored `"25:99"` as a time and `"abc"` as a
+  decimal.
+- Fixed: a limited insert, a nested one included, takes values for `:time` and
+  `:utc_datetime` columns. Before, it was refused with `:query_rule_not_evaluable`.
+- Fixed: data rules work on a table with a `:time` column, and `min_items`,
+  `max_items` and `unique_by` on a tenant's children. Before, every update was
+  refused with `:required_data_rule_pending`.
 - Security: when a failed statement makes SQLite roll the whole transaction back,
   the adapter refuses the rest of that transaction (`:transaction_aborted`).
   Before, later statements committed one by one, and the connection stayed
