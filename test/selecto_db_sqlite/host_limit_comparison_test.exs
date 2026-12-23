@@ -45,6 +45,29 @@ defmodule SelectoDBSQLite.HostLimitComparisonTest do
     end
   end
 
+  test "a caller's guard with the same filter does not loosen the host's", %{db: db} do
+    engine = configure(db)
+    {:ok, _} = Adapter.execute(db, "UPDATE shop_orders SET site = 'MAIN' WHERE id = 2", [], [])
+    guard = Selecto.filter(engine, {"site", "main"})
+
+    for {note, guards} <- [
+          {"one", [{guard, [host_scope: true]}, {guard, []}]},
+          {"two", [{guard, []}, {guard, [host_scope: true]}]}
+        ] do
+      write =
+        Enum.reduce(guards, engine |> Selecto.write() |> SelectoUpdato.update(%{note: note}), fn
+          {query, opts}, write -> SelectoUpdato.enforce_query(write, query, opts)
+        end)
+
+      write = SelectoUpdato.filter(write, {"id", 2})
+
+      assert {note, {:error, %{type: :cardinality_mismatch}}} =
+               {note, SelectoUpdato.execute(write)}
+
+      assert engine |> Selecto.filter({"note", note}) |> ids() == []
+    end
+  end
+
   test "a write under such a limit is refused", %{db: db} do
     for {name, filter, _expected} <- limits(db), operation <- [:update, :delete] do
       write = db |> configure() |> Selecto.Tenant.host_filter(filter) |> Selecto.write()
