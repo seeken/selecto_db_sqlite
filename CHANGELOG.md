@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Results change: columns declared as a date-time compare by time, whatever ISO 8601
+  form the text has, in reads and in the predicates of updates and deletes. Before,
+  the text was compared: `~U[2024-01-01 00:00:00.000000Z]` missed a stored
+  `2024-01-01T00:00:00`. Filters still use an index on the column; `order_by`,
+  `group_by`, `min` and `max` on such a column no longer do. See the README and the
+  changelog of selecto, whose matching version this needs.
+- Fixed: JSON inside a JSON document is a value of it, not a string that holds more
+  JSON: `"tags":[1]`, before `"tags":"[1]"`.
 - Security: a foreign key guard with `presence: :optional` refuses a key that names
   another tenant's row and takes one that names none, for rows that share the key of
   the row they refer to. Before, such a guard was unknown.

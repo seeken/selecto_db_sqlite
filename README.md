@@ -206,6 +206,15 @@ and ordering. String aggregates support bound separators and ordering; DISTINCT
 requires SQLite's comma separator. Multidimensional array-specific operations
 and correlated LATERAL subqueries remain unsupported.
 
+A column declared as a date-time can hold any ISO 8601 form: `2024-01-15 09:00`,
+`2024-01-15T09:00:00.250Z` and `2024-01-15T10:00:00+01:00` alike. Filters, joins,
+sorting, grouping, `min`, `max` and windows compare the time, with an offset counted
+for `utc_datetime` and ignored for `naive_datetime`. Text that is no time is sorted as
+NULL and matches no comparison. A filter bounds the column by day as well, so
+an index on it is used; sorting, grouping, `min` and `max` compute the time of every
+row. DISTINCT, set operations and unique constraints compare the text as it is
+stored, so write one form where these matter.
+
 Datetime operations accept UTC storage and output zones, including Unix seconds
 and milliseconds. ISO weeks use the ISO year at January/December boundaries,
 and week truncation starts on Monday. Unknown formats, symbolic age intervals,

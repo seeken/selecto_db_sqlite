@@ -1,8 +1,10 @@
 defmodule SelectoDBSQLite.WriteCompiler do
   @moduledoc false
 
+  alias Selecto.Builder.TimeText, as: TimeKinds
   alias Selecto.SQL.TypedParam
   alias Selecto.Write.{Batch, Command, Error, Preview}
+  alias SelectoDBSQLite.TimeText
 
   @spec preview(Command.t() | Batch.t(), keyword()) ::
           {:ok, Preview.t()} | {:error, Error.t()}
@@ -163,13 +165,114 @@ defmodule SelectoDBSQLite.WriteCompiler do
     do: compile_predicate_list(predicates, " OR ", group_opts(opts), offset)
 
   defp compile_condition({:not, predicate}, opts, offset) do
-    with {:ok, compiled} <- compile_predicate(predicate, group_opts(opts), offset) do
+    opts = opts |> group_opts() |> Keyword.put(:negated, true)
+
+    with {:ok, compiled} <- compile_predicate(predicate, opts, offset) do
       {:ok, %{text: "NOT (#{compiled.text})", params: compiled.params}}
     end
   end
 
   defp compile_condition({:in, {:field, field}, values}, opts, offset)
        when is_list(values) and values != [] do
+    case time_condition(field, "IN", values, opts) do
+      nil -> compile_membership(field, values, opts, offset)
+      compiled -> compiled
+    end
+  end
+
+  defp compile_condition({operator, {:field, field}, value}, opts, offset)
+       when operator in [:eq, :neq, :gt, :gte, :lt, :lte] do
+    operator_text = %{eq: "=", neq: "!=", gt: ">", gte: ">=", lt: "<", lte: "<="}[operator]
+
+    case time_condition(field, operator_text, [value], opts) do
+      nil -> compile_comparison({operator, operator_text}, field, value, opts, offset)
+      compiled -> compiled
+    end
+  end
+
+  defp compile_condition({:is_null, {:field, field}}, opts, _offset),
+    do: {:ok, %{text: "#{quote_field(field, opts)} IS NULL", params: []}}
+
+  defp compile_condition({:not_null, {:field, field}}, opts, _offset),
+    do: {:ok, %{text: "#{quote_field(field, opts)} IS NOT NULL", params: []}}
+
+  defp compile_condition(predicate, _opts, _offset) do
+    {:error,
+     Error.new(:invalid_predicate, "unsupported portable SQLite predicate",
+       details: %{predicate: predicate}
+     )}
+  end
+
+  # Timestamps compare by time, as in a read; nil for any other comparison.
+  defp time_condition(field, operator, values, opts) do
+    type = field_type(field, opts)
+    column = quote_field(field, opts)
+    guard? = not Keyword.get(opts, :negated, false)
+
+    cond do
+      is_nil(TimeKinds.type_kind(type)) ->
+        nil
+
+      operator != "IN" and time_operand(hd(values), opts) != nil ->
+        {kind, operand} = time_operand(hd(values), opts)
+        keys = [TimeText.key(TimeKinds.type_kind(type), column), TimeText.key(kind, operand)]
+        {:ok, %{text: keys |> Enum.intersperse(" #{operator} ") |> to_string(), params: []}}
+
+      true ->
+        with {:ok, bound} <- time_values(values, opts),
+             {:ok, {text, params}} <-
+               TimeText.write_compare(type, column, operator, bound, guard?) do
+          {:ok, %{text: text, params: params}}
+        else
+          :error ->
+            {:error,
+             Error.new(:invalid_value, "the value is not one of the column's type",
+               details: %{field: to_string(field), type: type}
+             )}
+
+          _other ->
+            nil
+        end
+    end
+  end
+
+  # The time that SQL gives: the current one, or another column's.
+  defp time_operand({:literal, {:system, clock}} = now, opts) when clock in [:now, :utc_now] do
+    {:ok, %{text: text}} = compile_value(now, opts)
+    {:instant, text}
+  end
+
+  defp time_operand({:field, field}, opts) do
+    if kind = TimeKinds.type_kind(field_type(field, opts)), do: {kind, quote_field(field, opts)}
+  end
+
+  defp time_operand(_value, _opts), do: nil
+
+  defp time_values(values, opts) do
+    Enum.reduce_while(values, {:ok, []}, fn value, {:ok, bound} ->
+      case value do
+        {:literal, value} ->
+          {:cont, {:ok, bound ++ [value]}}
+
+        {:context, key} ->
+          case fetch_context(Keyword.get(opts, :context, %{}), key) do
+            {:ok, value} -> {:cont, {:ok, bound ++ [value]}}
+            :error -> {:halt, nil}
+          end
+
+        value when is_tuple(value) ->
+          {:halt, nil}
+
+        value ->
+          {:cont, {:ok, bound ++ [value]}}
+      end
+    end)
+  end
+
+  defp field_type(field, opts),
+    do: opts |> Keyword.get(:mutation_field_types, %{}) |> Map.get(to_string(field))
+
+  defp compile_membership(field, values, opts, offset) do
     values
     |> Enum.reduce_while({:ok, [], offset}, fn value, {:ok, compiled, next} ->
       case compile_value(value, opts, next) do
@@ -203,10 +306,8 @@ defmodule SelectoDBSQLite.WriteCompiler do
     end
   end
 
-  defp compile_condition({operator, {:field, field}, value}, opts, offset)
-       when operator in [:eq, :neq, :gt, :gte, :lt, :lte] do
+  defp compile_comparison({operator, operator_text}, field, value, opts, offset) do
     with {:ok, compiled} <- compile_value(value, opts, offset) do
-      operator_text = %{eq: "=", neq: "!=", gt: ">", gte: ">=", lt: "<", lte: "<="}[operator]
       column = quote_field(field, opts)
 
       if operator in [:eq, :neq] and
@@ -217,19 +318,6 @@ defmodule SelectoDBSQLite.WriteCompiler do
         {:ok, %{text: "#{column} #{operator_text} #{compiled.text}", params: compiled.params}}
       end
     end
-  end
-
-  defp compile_condition({:is_null, {:field, field}}, opts, _offset),
-    do: {:ok, %{text: "#{quote_field(field, opts)} IS NULL", params: []}}
-
-  defp compile_condition({:not_null, {:field, field}}, opts, _offset),
-    do: {:ok, %{text: "#{quote_field(field, opts)} IS NOT NULL", params: []}}
-
-  defp compile_condition(predicate, _opts, _offset) do
-    {:error,
-     Error.new(:invalid_predicate, "unsupported portable SQLite predicate",
-       details: %{predicate: predicate}
-     )}
   end
 
   @doc false

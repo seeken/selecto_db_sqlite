@@ -32,6 +32,10 @@ defmodule SelectoDBSQLite.Dialect do
     do: SelectoDBSQLite.Calendar.render(operation, selecto)
 
   @impl true
+  def render_time_text(fragment, selecto),
+    do: SelectoDBSQLite.TimeText.render(fragment, selecto)
+
+  @impl true
   def render_bucket(%BucketExpression{} = bucket, selecto),
     do: SelectoDBSQLite.Buckets.render(bucket, selecto)
 
@@ -211,7 +215,12 @@ defmodule SelectoDBSQLite.Dialect do
           render_json_contains(operation_contains(operation), selecto)
 
         :json_agg ->
-          {:ok, ["json_group_array(", operation_column(operation), ")"]}
+          column = operation_column(operation)
+          value = if operation.options[:json_value], do: json_value(column), else: column
+          {:ok, ["json_group_array(", value, ")"]}
+
+        :json_value ->
+          {:ok, json_value(operation_column(operation))}
 
         :json_build_object ->
           {:ok, ["json_object(", Map.fetch!(operation.options, :pairs_sql), ")"]}
@@ -273,6 +282,10 @@ defmodule SelectoDBSQLite.Dialect do
       table_alias: operation.table_alias
     }
   end
+
+  # JSON text as the value it holds. Text that is not JSON stays a string.
+  defp json_value(sql),
+    do: ["json(CASE WHEN json_valid(", sql, ") THEN ", sql, " ELSE json_quote(", sql, ") END)"]
 
   defp json_path_function(function, %{path: nil} = operation),
     do: [function, "(", operation_column(operation), ")"]
