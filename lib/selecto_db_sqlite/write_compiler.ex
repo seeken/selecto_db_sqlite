@@ -3,7 +3,7 @@ defmodule SelectoDBSQLite.WriteCompiler do
 
   alias Selecto.Builder.TimeText, as: TimeKinds
   alias Selecto.SQL.TypedParam
-  alias Selecto.Write.{Batch, Command, Error, Preview}
+  alias Selecto.Write.{Batch, Command, Error, Preview, ReferenceGuards}
   alias SelectoDBSQLite.{TimeText, TypedValue}
 
   @spec preview(Command.t() | Batch.t(), keyword()) ::
@@ -26,6 +26,21 @@ defmodule SelectoDBSQLite.WriteCompiler do
   def compile(%Command{operation: :upsert} = command, opts), do: compile_upsert(command, opts)
   def compile(%Command{operation: :update} = command, opts), do: compile_update(command, opts)
   def compile(%Command{operation: :delete} = command, opts), do: compile_delete(command, opts)
+
+  @doc false
+  # The statement that holds a generated key to its guards (ReferenceGuards.for_key/3).
+  def compile_key_check(%Command{} = command, opts) do
+    opts = with_field_types(opts, command.metadata)
+
+    with {:ok, assignments} <- compile_assignments(command.assignments, opts),
+         {:ok, guards} <- compile_foreign_key_guards(command.metadata, assignments) do
+      {:ok,
+       %{
+         text: "SELECT CASE WHEN #{guards.text} THEN 1 ELSE 0 END",
+         params: guards.params
+       }}
+    end
+  end
 
   defp compile_insert(command, opts) do
     opts = with_field_types(opts, command.metadata)
@@ -403,7 +418,7 @@ defmodule SelectoDBSQLite.WriteCompiler do
   # expression also binds one parameter, and the guard would check that instead.
   defp compile_foreign_key_guards(metadata, assignments) do
     metadata
-    |> Map.get(:foreign_key_guards, [])
+    |> ReferenceGuards.before()
     |> Enum.reduce_while({:ok, [], [], assignment_parameter_count(assignments)}, fn guard,
                                                                                     {:ok, texts,
                                                                                      params,

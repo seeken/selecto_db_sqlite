@@ -143,7 +143,7 @@ and certification fixture modules on the code path.
 | :boolean | INTEGER | 0/1 |
 | :date | TEXT | ISO8601 |
 | :datetime | TEXT | ISO8601 |
-| :json, :map, arrays | TEXT | JSON text; a map or list is encoded, text is stored as given |
+| :json, :map, arrays | TEXT | JSON text; a value of a `:json` or `:map` column is encoded, so text becomes a JSON string; reads give the JSON text |
 | :uuid | TEXT | String |
 | :binary | BLOB | Binary |
 
@@ -559,7 +559,8 @@ Apache 2.0
 Canonical storage-dependent data rules use adapter-owned prepared transactions on SQLite
 3.37 or newer. A rollback-only private TEMP row applies the physical column's
 actual affinity and built-in collation before candidate and transaction rules
-run. Protected updates load declared source fields and scoped collection deltas
+run. Columns that no rule reads may have any type; a rule that reads a float,
+JSON or array column fails closed. Protected updates load declared source fields and scoped collection deltas
 load at most 1,000 children. Stored normalizers retain field grants and write-once
 guards; repeated selectors for one physical row refuse stale snapshots. Public
 prepared previews use the same native projection and preserve host transactions.

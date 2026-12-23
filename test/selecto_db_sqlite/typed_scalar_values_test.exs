@@ -29,7 +29,7 @@ defmodule SelectoDBSQLite.TypedScalarValuesTest do
     amount: ["x", :one, @today],
     active: ["x", "true", "", 2, 0.5, :yes, @today],
     key: [1, true, :one, @today],
-    doc: [{1, 2}, %{"a" => {1, 2}}, [<<255>>]],
+    doc: [{1, 2}, %{"a" => {1, 2}}, [<<255>>], <<255>>],
     tags: ["x", 1, true],
     sizes: [["x"], [[1], ["x"]]]
   ]
@@ -40,7 +40,13 @@ defmodule SelectoDBSQLite.TypedScalarValuesTest do
     amount: [{1, 1}, {"1.5", 1.5}, {Decimal.new("2.5"), 2.5}],
     active: [{true, 1}, {false, 0}, {1, 1}, {"0", 0}],
     note: [{"x", "x"}, {12, "12"}, {@today, "2026-01-12"}],
-    doc: [{~s({"a":1}), ~s({"a":1})}, {12, "12"}, {nil, nil}],
+    doc: [
+      {"x", ~s("x")},
+      {~s({"a":1}), ~S("{\"a\":1}")},
+      {12, "12"},
+      {~D[2026-01-12], ~s("2026-01-12")},
+      {nil, nil}
+    ],
     tags: [{~s(["a"]), ~s(["a"])}, {nil, nil}]
   ]
 

@@ -378,7 +378,10 @@ defmodule SelectoDBSQLite.Dialect do
   defp cast_json(extraction, :integer), do: ["CAST(", extraction, " AS INTEGER)"]
   defp cast_json(extraction, :decimal), do: ["CAST(", extraction, " AS NUMERIC)"]
   defp cast_json(extraction, :float), do: ["CAST(", extraction, " AS REAL)"]
-  defp cast_json(extraction, :boolean), do: ["CAST(", extraction, " AS INTEGER)"]
+
+  # The text of a JSON boolean, which as a number would be 0.
+  defp cast_json(extraction, :boolean),
+    do: ["(CASE ", extraction, " WHEN 'true' THEN 1 WHEN 'false' THEN 0 END)"]
 
   defp cast_json(extraction, cast) when cast in [:date, :datetime, :utc_datetime],
     do: ["CAST(", extraction, " AS TEXT)"]

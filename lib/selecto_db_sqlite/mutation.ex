@@ -18,7 +18,12 @@ defmodule SelectoDBSQLite.Mutation do
     if Enum.any?(request.values, fn {_field, value} -> match?({:mutation, _}, value) end) do
       source = Map.get(request.context, :selecto_mutation_source, %{})
       types = Map.new(request.field_types, fn {field, type} -> {to_string(field), type} end)
-      source = Map.new(source, fn {field, value} -> {to_string(field), value} end)
+      read = read_fields(request.values)
+
+      source =
+        for {field, value} <- source, MapSet.member?(read, to_string(field)), into: %{} do
+          {to_string(field), value}
+        end
 
       compile_opts = [mutation_field_types: types, predicate_relation_alias: "mutation_source"]
 
@@ -44,6 +49,18 @@ defmodule SelectoDBSQLite.Mutation do
       {:ok, request}
     end
   end
+
+  @doc false
+  # The fields that the expressions of `values` read.
+  def read_fields(values), do: values |> Enum.flat_map(fn {_, v} -> reads(v) end) |> MapSet.new()
+
+  defp reads({:mutation, ast}), do: reads(ast)
+  defp reads({:field, field, _type}), do: [to_string(field)]
+
+  defp reads({kind, args, _type}) when kind != :literal and is_list(args),
+    do: Enum.flat_map(args, &reads/1)
+
+  defp reads(_value), do: []
 
   defp values(values, opts) do
     values

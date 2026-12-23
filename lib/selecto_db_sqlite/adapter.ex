@@ -24,7 +24,8 @@ defmodule SelectoDBSQLite.Adapter do
     Preview,
     RecordRequest,
     RecordState,
-    Result
+    Result,
+    ReferenceGuards
   }
 
   alias Selecto.Write.Graph.Materializer
@@ -1086,6 +1087,34 @@ defmodule SelectoDBSQLite.Adapter do
   end
 
   defp execute_write_command(connection, command, opts) do
+    case ReferenceGuards.generated_key(command) do
+      nil -> execute_command(connection, command, opts)
+      key -> execute_keyed_command(connection, command, key, opts)
+    end
+  end
+
+  # A key that the database makes is held to its guards once the row is written.
+  defp execute_keyed_command(connection, command, key, opts) do
+    with {:ok, result} <-
+           execute_command(connection, ReferenceGuards.returning_key(command, key), opts),
+         :ok <-
+           ReferenceGuards.check_keys(command, key, result.rows, &check_key(connection, &1, opts)) do
+      {:ok, %{result | rows: ReferenceGuards.returned_rows(result.rows, command, key)}}
+    end
+  end
+
+  defp check_key(connection, command, opts) do
+    with {:ok, statement} <- WriteCompiler.compile_key_check(command, opts),
+         {:ok, %{rows: [[allowed]]}} <-
+           execute(connection, statement.text, statement.params, opts) do
+      {:ok, allowed == 1}
+    else
+      {:error, %Error{}} = error -> error
+      {:error, reason} -> {:error, write_error(:execution_failed, reason)}
+    end
+  end
+
+  defp execute_command(connection, command, opts) do
     with :ok <- SelectoDBSQLite.UpsertCandidate.validate_command(connection, command, opts),
          :ok <- SelectoDBSQLite.InsertAdmission.enforce(connection, command, opts),
          {:ok, statement} <- WriteCompiler.compile(command, opts),

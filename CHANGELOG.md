@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Breaking: text for a `:json`, `:jsonb` or `:map` column is stored as a JSON string, as on
+  PostgreSQL, and so is a date, a time or a decimal. Before, `"x"` was stored as `x`, which is
+  no JSON. Give a map or list, not its JSON text: that is now stored as a string too. Text
+  that is not valid UTF-8 is refused with `:invalid_value`.
+- Fixed: a JSON boolean that is cast to a boolean is 1 or 0. Before, `true` was 0 as well.
+- Data rules work on a table with a float, JSON or array column that no rule reads. Before, every update, and every insert that gave such a column a value, was refused with `:required_data_rule_pending`. A rule that reads such a column is still refused.
+
+- Security, breaking: a primary key that the database makes is checked, in the same transaction, against the tables that share it. Before, a new profile could get the `id` of another tenant's user. It is refused with `:cardinality_mismatch`.
 - Fixed: a map or list of a JSON or array column is stored as JSON text. Before, a map
   failed with `:transaction_failed`, and a list was stored as its joined elements, so
   `["x"]` became `x`. A boolean of a JSON column is stored as `true` or `false`, not as

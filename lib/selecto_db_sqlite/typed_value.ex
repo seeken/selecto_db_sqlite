@@ -89,8 +89,8 @@ defmodule SelectoDBSQLite.TypedValue do
   defp number_in?(value, numbers), do: Enum.any?(numbers, &(&1 == value))
 
   @doc """
-  The value as SQLite stores it: a map or list, and a boolean of a JSON column, as
-  JSON text. Text of a JSON column is JSON text already.
+  The value as SQLite stores it: a map or list, and any value of a JSON column, as
+  JSON text. Text is a JSON string, also when it reads as JSON.
   """
   @spec stored(term(), term(), term()) :: {:ok, term()} | {:error, Error.t()}
   def stored(field, type, value) do
@@ -106,10 +106,12 @@ defmodule SelectoDBSQLite.TypedValue do
     Protocol.UndefinedError -> error(field, type)
   end
 
+  defp json?(_type, nil), do: false
+
   # A scalar column has refused a map or list before, so its type need not be known.
   defp json?(_type, value) when is_list(value) or (is_map(value) and not is_struct(value)),
     do: true
 
-  defp json?(type, value) when is_boolean(value) or is_tuple(value), do: kind(type) in @json
+  defp json?(type, _value) when is_atom(type) or is_binary(type), do: kind(type) in @json
   defp json?(_type, _value), do: false
 end
