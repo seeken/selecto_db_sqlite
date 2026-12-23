@@ -25,6 +25,7 @@ defmodule SelectoDBSQLite.Adapter do
     RecordRequest,
     RecordState,
     Result,
+    ReferenceConditions,
     ReferenceGuards
   }
 
@@ -390,6 +391,7 @@ defmodule SelectoDBSQLite.Adapter do
       transactions: true,
       atomic_batch: true,
       mutation_expressions: true,
+      reference_conditions: returning?,
       graph_domain_inference: true,
       write_graph:
         returning? and
@@ -1143,7 +1145,7 @@ defmodule SelectoDBSQLite.Adapter do
   defp execute_guarded_statement(connection, command, statement, opts) do
     case SelectoDBSQLite.PostImage.prepare(command) do
       {:plain, _command} ->
-        execute(connection, statement.text, statement.params, opts)
+        execute_checked_statement(connection, command, statement, opts)
 
       {:post_image, command} ->
         with {:ok, checked} <-
@@ -1157,12 +1159,23 @@ defmodule SelectoDBSQLite.Adapter do
                    )
                  )
                ),
-             {:ok, result} <- execute(connection, checked.text, checked.params, opts) do
+             {:ok, result} <- execute_checked_statement(connection, command, checked, opts) do
           SelectoDBSQLite.PostImage.verify(result, command)
         else
           error -> SelectoDBSQLite.PostImage.execution_error(error)
         end
     end
+  end
+
+  # The same RETURNING says whether a row meets the conditions of its reference.
+  defp execute_checked_statement(connection, command, statement, opts) do
+    ReferenceConditions.run(
+      statement,
+      command,
+      __MODULE__,
+      &WriteCompiler.guard_tenant/3,
+      &execute(connection, &1.text, &1.params, opts)
+    )
   end
 
   defp enforce_cardinality(%Command{expected_cardinality: expected}, result) do

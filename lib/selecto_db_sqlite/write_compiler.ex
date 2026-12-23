@@ -3,7 +3,17 @@ defmodule SelectoDBSQLite.WriteCompiler do
 
   alias Selecto.Builder.TimeText, as: TimeKinds
   alias Selecto.SQL.TypedParam
-  alias Selecto.Write.{Batch, Command, Error, Preview, ReferenceGuards}
+
+  alias Selecto.Write.{
+    Batch,
+    Command,
+    Error,
+    Members,
+    Preview,
+    ReferenceConditions,
+    ReferenceGuards
+  }
+
   alias SelectoDBSQLite.{TimeText, TypedValue}
 
   @spec preview(Command.t() | Batch.t(), keyword()) ::
@@ -83,14 +93,16 @@ defmodule SelectoDBSQLite.WriteCompiler do
           do: "SELECT #{Enum.join(values, ", ")} WHERE #{guards.text}",
           else: "VALUES (#{Enum.join(values, ", ")})"
 
+      {scope, scope_params} = conflict_scope(update_assignments, command, opts)
+
       {:ok,
        %{
          text:
            "INSERT INTO #{quote_relation(command.relation)} (#{Enum.join(columns, ", ")}) " <>
              values_clause <>
              " ON CONFLICT (#{conflict_target}) #{compile_conflict_action(update_assignments)}" <>
-             conflict_scope(update_assignments, command.metadata, opts) <> returning,
-         params: params ++ guards.params
+             scope <> returning,
+         params: params ++ guards.params ++ scope_params
        }}
     end
   end
@@ -204,6 +216,10 @@ defmodule SelectoDBSQLite.WriteCompiler do
       compiled -> compiled
     end
   end
+
+  defp compile_condition({:member, {:field, field}, members}, opts, offset),
+    do:
+      {:ok, Members.condition(members, quote_field(field, opts), SelectoDBSQLite.Adapter, offset)}
 
   defp compile_condition({:is_null, {:field, field}}, opts, _offset),
     do: {:ok, %{text: "#{quote_field(field, opts)} IS NULL", params: []}}
@@ -491,6 +507,21 @@ defmodule SelectoDBSQLite.WriteCompiler do
     alias_name = quote_identifier("selecto_fk_parent")
     column = "#{alias_name}.#{quote_identifier(tenant_field)}"
 
+    {scope, params} = guard_tenant(%{tenant_value: tenant, tenant_exact: exact?}, column, 0)
+
+    {guard_exists(
+       presence,
+       "SELECT 1 FROM #{quote_relation(relation)} AS #{alias_name}",
+       "#{alias_name}.#{quote_identifier(target_field)} = ?",
+       scope
+     ), [value | params]}
+  end
+
+  @doc false
+  # The tenant column of a referenced row, held to the tenants of a guard.
+  def guard_tenant(%{tenant_value: tenant} = guard, column, _offset) do
+    exact? = Map.get(guard, :tenant_exact, true) != false
+
     scopes =
       for tenant <- List.wrap(tenant), bound = %{text: "?", params: [tenant]} do
         if exact?,
@@ -498,12 +529,7 @@ defmodule SelectoDBSQLite.WriteCompiler do
           else: %{bound | text: "#{column} = ?"}
       end
 
-    {guard_exists(
-       presence,
-       "SELECT 1 FROM #{quote_relation(relation)} AS #{alias_name}",
-       "#{alias_name}.#{quote_identifier(target_field)} = ?",
-       scopes |> Enum.map(& &1.text) |> any_of()
-     ), [value | Enum.flat_map(scopes, & &1.params)]}
+    {scopes |> Enum.map(& &1.text) |> any_of(), Enum.flat_map(scopes, & &1.params)}
   end
 
   defp guard_presence(guard, tenant) do
@@ -633,21 +659,30 @@ defmodule SelectoDBSQLite.WriteCompiler do
   # conflict with the row of 't1'. The update then belongs to another tenant,
   # so it applies only when the stored tenant is exactly the submitted one;
   # otherwise no row is affected.
-  defp conflict_scope([], _metadata, _opts), do: ""
+  #
+  # It also applies only to a row that meets the conditions of its reference.
+  defp conflict_scope([], _command, _opts), do: {"", []}
 
-  defp conflict_scope(_update_assignments, metadata, opts) do
-    metadata
-    |> Map.get(:conflict_target, [])
-    |> Enum.filter(&exact_field?(&1, opts))
-    |> Enum.map(fn field ->
-      column = quote_identifier(field)
-      # An unqualified column of DO UPDATE is the stored row's.
-      exact_bytes(column) <> " = " <> exact_bytes("EXCLUDED." <> column)
-    end)
-    |> case do
-      [] -> ""
-      conditions -> " WHERE " <> Enum.join(conditions, " AND ")
-    end
+  defp conflict_scope(_update_assignments, command, opts) do
+    exact =
+      command.metadata
+      |> Map.get(:conflict_target, [])
+      |> Enum.filter(&exact_field?(&1, opts))
+      |> Enum.map(fn field ->
+        column = quote_identifier(field)
+        # An unqualified column of DO UPDATE is the stored row's.
+        exact_bytes(column) <> " = " <> exact_bytes("EXCLUDED." <> column)
+      end)
+
+    {conditions, params} =
+      case ReferenceConditions.conflict(command, SelectoDBSQLite.Adapter, &guard_tenant/3, 0) do
+        nil -> {exact, []}
+        {text, params} -> {exact ++ [text], params}
+      end
+
+    if conditions == [],
+      do: {"", []},
+      else: {" WHERE " <> Enum.join(conditions, " AND "), params}
   end
 
   defp require_assignments([], operation),

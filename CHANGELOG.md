@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Security: the statement that updates or deletes a child of a repository's cone contains the association, where that says more than which keys match. Before, a child that another session had taken out of it since the load was still changed. Needs the matching `selecto`.
+- Fixed: an update of several rows whose parents are in the same table is checked against the rows as it leaves them. Before, the answer could depend on the order in which SQLite changed them. Needs the matching `selecto`.
+- Security, breaking: a write is refused with `:cardinality_mismatch` when the row that it leaves meets the conditions of none of the associations that take its key to different tables, such as a note of type `"vendor"` below a customer. Before, it was stored. Needs the matching `selecto`.
 - Breaking: text for a `:json`, `:jsonb` or `:map` column is stored as a JSON string, as on
   PostgreSQL, and so is a date, a time or a decimal. Before, `"x"` was stored as `x`, which is
   no JSON. Give a map or list, not its JSON text: that is now stored as a string too. Text
