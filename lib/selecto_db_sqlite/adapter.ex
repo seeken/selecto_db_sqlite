@@ -1428,9 +1428,27 @@ defmodule SelectoDBSQLite.Adapter do
 
     case execute(connection, statement, [], []) do
       {:ok, _} -> {:ok, result}
-      {:error, reason} -> rollback(connection, boundary, reason)
+      {:error, reason} -> rollback(connection, boundary, commit_error(boundary, reason))
     end
   end
+
+  # SQLite's refusals of a COMMIT leave the transaction open to be rolled back. After any
+  # other error of its own, such as a file that could not be written, the file may hold a
+  # part of the transaction, or all of it. A `Selecto.Error` or an atom is the connection
+  # owner's: it did not send the COMMIT.
+  defp commit_error(:transaction, reason)
+       when is_binary(reason) or is_struct(reason, Exqlite.Error) do
+    message = if is_binary(reason), do: reason, else: reason.message
+
+    if String.contains?(message, "constraint failed") or
+         String.starts_with?(message, ["database is locked", "database table is locked"]) or
+         String.starts_with?(message, "cannot commit"),
+       do: reason,
+       else: Selecto.Write.Error.transaction_outcome_unknown()
+  end
+
+  defp commit_error(:transaction, reason), do: reason
+  defp commit_error({:savepoint, _name}, reason), do: reason
 
   defp rollback(connection, :transaction, reason) do
     _ = execute(connection, "ROLLBACK", [], [])
