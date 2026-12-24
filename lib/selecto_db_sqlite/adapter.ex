@@ -14,6 +14,7 @@ defmodule SelectoDBSQLite.Adapter do
   @behaviour Selecto.DB.WriteAdapter
 
   alias Selecto.Write.{
+    AssociationRows,
     Batch,
     CandidateRequest,
     CandidateState,
@@ -714,7 +715,7 @@ defmodule SelectoDBSQLite.Adapter do
          child_query =
            "SELECT #{Enum.map_join(fields, ", ", &quote_identifier/1)} FROM " <>
              "#{quote_relation(request.child_relation)} WHERE #{quote_identifier(request.child_key)} = ? " <>
-             if(request.scope_predicate, do: "AND (#{child_scope.text}) ", else: "") <>
+             if(child_scope.text == "", do: "", else: "AND (#{child_scope.text}) ") <>
              "ORDER BY #{Enum.map_join(request.identity_fields, ", ", &quote_identifier/1)} LIMIT ?",
          {:ok, child_result} <-
            execute(
@@ -729,7 +730,7 @@ defmodule SelectoDBSQLite.Adapter do
          rows: result_rows(child_result),
          complete?: true,
          protection: :locked,
-         revision: %{scope_predicate: request.scope_predicate}
+         revision: Map.take(request, [:scope_predicate, :association])
        }}
     end
   end
@@ -802,12 +803,13 @@ defmodule SelectoDBSQLite.Adapter do
             details: %{code: :required_data_rule_pending}
           )}
 
-  defp compile_candidate_scope(%CandidateRequest{scope_predicate: nil}),
+  defp compile_candidate_scope(%CandidateRequest{scope_predicate: nil, association: nil}),
     do: {:ok, %{text: "", params: []}}
 
   # Only the tenant and the host's own limits make up this scope, so each of its
   # fields compares as it is stored.
-  defp compile_candidate_scope(%CandidateRequest{scope_predicate: scope} = request) do
+  defp compile_candidate_scope(%CandidateRequest{} = request) do
+    scope = AssociationRows.narrow(request.scope_predicate, request.association)
     metadata = %{tenant_fields: predicate_fields(scope), field_types: request.field_types}
     command = %{request.parent_command | metadata: metadata}
     opts = WriteCompiler.predicate_opts(command, context: request.context)

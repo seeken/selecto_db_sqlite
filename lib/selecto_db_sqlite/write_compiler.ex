@@ -5,6 +5,7 @@ defmodule SelectoDBSQLite.WriteCompiler do
   alias Selecto.SQL.TypedParam
 
   alias Selecto.Write.{
+    AssociationRows,
     Batch,
     Command,
     Error,
@@ -220,6 +221,16 @@ defmodule SelectoDBSQLite.WriteCompiler do
   defp compile_condition({:member, {:field, field}, members}, opts, offset),
     do:
       {:ok, Members.condition(members, quote_field(field, opts), SelectoDBSQLite.Adapter, offset)}
+
+  defp compile_condition({:associated, association}, opts, offset) do
+    AssociationRows.condition(
+      association,
+      SelectoDBSQLite.Adapter,
+      opts[:predicate_relation_alias],
+      offset,
+      &compile_condition(&1, opts, &2)
+    )
+  end
 
   defp compile_condition({:is_null, {:field, field}}, opts, _offset),
     do: {:ok, %{text: "#{quote_field(field, opts)} IS NULL", params: []}}
