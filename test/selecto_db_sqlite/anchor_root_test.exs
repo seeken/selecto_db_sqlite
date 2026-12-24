@@ -60,6 +60,7 @@ defmodule SelectoDBSQLite.AnchorRootTest do
       source: %{
         source_table: "anchor_items",
         primary_key: :id,
+        tenant_field: :tenant_id,
         fields: [:id, :tenant_id, :order_id, :sku, :quantity],
         redact_fields: [],
         columns: %{
@@ -152,6 +153,7 @@ defmodule SelectoDBSQLite.AnchorRootTest do
       source: %{
         source_table: "anchor_audit",
         primary_key: :id,
+        tenant_field: :tenant_id,
         fields: [:id, :tenant_id, :note],
         redact_fields: [],
         columns: %{
