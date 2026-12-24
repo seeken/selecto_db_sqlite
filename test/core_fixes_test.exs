@@ -144,6 +144,43 @@ defmodule SelectoDBSQLite.CoreFixesTest do
     end
   end
 
+  test "hours to a missing end run to the current time", %{conn: conn} do
+    sql!(conn, "CREATE TABLE fix_events(id INTEGER, at TIMESTAMP, until TIMESTAMP)")
+
+    sql!(
+      conn,
+      "INSERT INTO fix_events VALUES (1,'2026-03-14 00:00:00','2026-03-14 12:00:00')," <>
+        "(2,'2026-03-14 00:00:00',NULL)"
+    )
+
+    hours = %{kind: :temporal_delta, from: "at", to: "until", unit: "hour", otherwise: "now"}
+
+    for storage <- [%{}, %{storage: :naive_utc}],
+        {zone, open} <- [{"UTC", 24}, {"America/Denver", 30}] do
+      domain = domain(:utc_datetime, storage)
+      domain = put_in(domain.source.fields, [:id, :at, :until, :hours])
+
+      domain =
+        update_in(
+          domain.source.columns,
+          &(&1
+            |> Map.delete(:age)
+            |> Map.put(:until, &1.at)
+            |> Map.put(:hours, %{type: :decimal, computed: hours}))
+        )
+
+      query =
+        base(conn, domain)
+        |> Selecto.select(["hours"])
+        |> Selecto.timezone(zone)
+        |> Selecto.as_of("2026-03-15")
+        |> Selecto.order_by(["id"])
+
+      assert {:ok, {[[closed], [until_now]], _, _}} = Selecto.execute(query)
+      assert {closed, until_now} == {12, open}
+    end
+  end
+
   test "standalone temporal fallback retains localized now time", %{conn: conn} do
     sql!(conn, "CREATE TABLE fix_events(id INTEGER, at TEXT)")
     sql!(conn, "INSERT INTO fix_events VALUES(1,NULL)")
