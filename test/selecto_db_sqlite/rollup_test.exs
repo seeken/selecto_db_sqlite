@@ -156,6 +156,27 @@ defmodule SelectoDBSQLite.RollupTest do
     assert Enum.map(ordered, &Enum.at(&1, 1)) == [1, 1, 3, 5]
   end
 
+  test "NULL has the place in a rollup that it has in any other query", %{base: base} do
+    for order <- [:asc, :desc, nil], field <- ["state", {:field, "state"}, "label"] do
+      order_by = if order, do: {field, order}, else: field
+
+      query =
+        base
+        |> Selecto.select([X.as("state", "label"), X.as(X.count(), "n")])
+        |> Selecto.group_by(X.rollup(["state"]))
+        |> Selecto.order_by([order_by])
+
+      expected =
+        case order do
+          :asc -> ["closed", "open", "orphan", nil]
+          :desc -> [nil, "orphan", "open", "closed"]
+          nil -> [nil, "closed", "open", "orphan"]
+        end
+
+      assert Enum.map(rows(query), &hd/1) == expected
+    end
+  end
+
   test "CTE markers are structural and scoped to each compound branch", %{base: base} do
     cte_query = fn -> base |> Selecto.select(["id"]) |> Selecto.filter({"tenant_id", 7}) end
 

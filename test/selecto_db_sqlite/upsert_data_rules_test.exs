@@ -44,6 +44,66 @@ defmodule SelectoDBSQLite.UpsertDataRulesTest do
     end
   end
 
+  for scope <- ["candidate", "transaction"], operations <- @applying, id <- @ids do
+    @tag scope: scope, operations: operations, id: id
+    test "a good upsert of order #{id} passes a #{scope} rule for #{inspect(operations)}",
+         %{db: db} = tags do
+      domain = orders(rules: rule(tags.scope, tags.operations))
+
+      assert {:ok, _} = upsert(db, domain, %{id: tags.id, amount: 3, note: "new"})
+      assert [[3, "new"]] = sql(db, "SELECT amount, note FROM orders WHERE id = #{tags.id}")
+
+      # A batch knows no rule of the transaction, for any operation.
+      if tags.scope == "candidate" do
+        assert {:ok, _} = batch(db, domain, [%{id: tags.id, amount: 4}])
+        assert [[4, "new"]] = sql(db, "SELECT amount, note FROM orders WHERE id = #{tags.id}")
+      end
+    end
+  end
+
+  for id <- @ids do
+    @tag id: id
+    test "a candidate rule and the tenant both hold an upsert of order #{id}",
+         %{db: db, id: id} do
+      sql(db, "DROP TABLE orders")
+
+      sql(
+        db,
+        "CREATE TABLE orders (id INTEGER NOT NULL, amount INTEGER, note TEXT, " <>
+          "tenant_id INTEGER NOT NULL, customer_id INTEGER, PRIMARY KEY (tenant_id, id))"
+      )
+
+      sql(db, "CREATE TABLE customers (id INTEGER PRIMARY KEY, tenant_id INTEGER)")
+      sql(db, "INSERT INTO customers VALUES (1, 7), (2, 8)")
+      sql(db, "INSERT INTO orders VALUES (1, 5, 'old', 7, 1), (1, 5, 'old', 8, 2)")
+      domain = tenant_orders(rules: rule("candidate", ["insert", "update"]))
+      put = &tenant_upsert(db, domain, &1, &2)
+      before = stored(db)
+
+      assert {:error, %{details: %{code: :data_rule_failed}}} =
+               put.(7, %{id: id, amount: -1, customer_id: 1})
+
+      # The customer of another tenant.
+      assert {:error, %{type: :cardinality_mismatch}} =
+               put.(7, %{id: id, amount: 3, customer_id: 2})
+
+      assert {:error, %{type: :cardinality_mismatch}} =
+               put.(8, %{id: id, amount: 3, customer_id: 1})
+
+      assert stored(db) == before
+
+      assert {:ok, _} = put.(7, %{id: id, amount: 3, customer_id: 1})
+
+      assert [[3, 7, 1]] =
+               sql(
+                 db,
+                 "SELECT amount, tenant_id, customer_id FROM orders WHERE id = #{id} AND tenant_id = 7"
+               )
+
+      assert [[5, "old"]] = sql(db, "SELECT amount, note FROM orders WHERE tenant_id = 8")
+    end
+  end
+
   for operations <- @applying, id <- @ids do
     @tag operations: operations, id: id
     test "evidence rule for #{inspect(operations)} is not left out for order #{id}",
@@ -314,6 +374,50 @@ defmodule SelectoDBSQLite.UpsertDataRulesTest do
     "orders"
     |> domain([amount: :integer, note: :string], opts)
     |> put_in([:writes, :relationships], %{lines: lines(opts[:lines] || [])})
+  end
+
+  defp tenant_orders(opts) do
+    columns = [amount: :integer, note: :string, tenant_id: :integer, customer_id: :integer]
+
+    "orders"
+    |> domain(columns, opts)
+    |> put_in([:source, :tenant_field], :tenant_id)
+    |> put_in([:source, :associations], %{
+      customer: %{
+        field: :customer,
+        queryable: :customers,
+        owner_key: :customer_id,
+        related_key: :id
+      }
+    })
+    |> Map.put(:schemas, %{
+      customers: %{
+        source_table: "customers",
+        primary_key: :id,
+        tenant_field: :tenant_id,
+        fields: [:id, :tenant_id],
+        redact_fields: [],
+        columns: %{id: %{type: :integer}, tenant_id: %{type: :integer}},
+        associations: %{}
+      }
+    })
+    |> put_in([:writes, :operations, :upsert, :conflict_targets], [[:tenant_id, :id]])
+    |> put_in([:writes, :fields, :tenant_id], %{insertable: true, updatable: false})
+    |> put_in([:writes, :constraints], %{
+      foreign_keys: %{
+        customer_id: %{
+          source: :input,
+          references: %{relation: :customers, field: :id, tenant_field: :tenant_id}
+        }
+      }
+    })
+  end
+
+  defp tenant_upsert(db, domain, tenant, attrs) do
+    domain
+    |> SelectoUpdato.new()
+    |> SelectoUpdato.upsert(attrs)
+    |> SelectoUpdato.execute(domain |> engine(db) |> Selecto.with_tenant(tenant))
   end
 
   defp lines(opts) do

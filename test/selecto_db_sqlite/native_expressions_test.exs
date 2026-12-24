@@ -225,6 +225,58 @@ defmodule SelectoDBSQLite.NativeExpressionsTest do
     assert message =~ "~N"
   end
 
+  test "a cast to a date leaves out the time", context do
+    for sql <- [
+          "CREATE TABLE visits (id INTEGER PRIMARY KEY, at TEXT, day TEXT, note TEXT)",
+          "INSERT INTO visits VALUES " <>
+            "(1, '2024-02-12T21:30:00', '2024-02-12', '2024-02-12')," <>
+            "(2, '2024-02-12 09:00:00.5', '2024-02-13', 'now')," <>
+            "(3, '2024-02-13 00:00:00', NULL, '2460000')," <>
+            "(4, NULL, '2024-02-14', '')"
+        ],
+        do: {:ok, _result} = Adapter.execute(context.connection, sql, [], [])
+
+    types = [id: :integer, at: :naive_datetime, day: :date, note: :string]
+
+    date =
+      &%{type: :date, computed: %{kind: :expression, expression: ["cast", ["field", &1], "date"]}}
+
+    columns = types |> Map.new(fn {name, type} -> {name, %{type: type}} end)
+
+    columns =
+      Map.merge(columns, %{on_at: date.("at"), on_day: date.("day"), on_note: date.("note")})
+
+    source = %{
+      source_table: "visits",
+      primary_key: :id,
+      fields: Map.keys(columns),
+      redact_fields: [],
+      columns: columns,
+      associations: %{}
+    }
+
+    visits =
+      Selecto.configure!(
+        %{name: "Visits", source: source, schemas: %{}, joins: %{}},
+        context.connection,
+        adapter: Adapter
+      )
+
+    query = Selecto.select(visits, ["id", "on_at", "on_day", "on_note"])
+
+    assert rows(Selecto.order_by(query, ["id"])) == [
+             [1, "2024-02-12", "2024-02-12", "2024-02-12"],
+             [2, "2024-02-12", "2024-02-13", nil],
+             [3, "2024-02-13", nil, nil],
+             [4, nil, "2024-02-14", nil]
+           ]
+
+    grouped = visits |> Selecto.select(["on_at", {:count, "*"}]) |> Selecto.group_by(["on_at"])
+    assert Enum.sort(rows(grouped)) == [[nil, 1], ["2024-02-12", 2], ["2024-02-13", 1]]
+    same_day = visits |> Selecto.select(["id"]) |> Selecto.filter({"on_at", ~D[2024-02-12]})
+    assert Enum.sort(rows(same_day)) == [[1], [2]]
+  end
+
   test "greatest and least compare a naive datetime as it is stored", context do
     for sql <- [
           "CREATE TABLE moments (id INTEGER PRIMARY KEY, at TEXT)",

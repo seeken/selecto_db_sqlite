@@ -296,7 +296,7 @@ defmodule SelectoDBSQLite.Rollup do
             _ ->
               index =
                 Enum.find_index(Enum.zip(selectors, aliases), fn {selected, alias_name} ->
-                  selector == selected or selector == unalias(selected) or
+                  selector == selected or unalias(selector) == unalias(selected) or
                     (is_binary(selector) and
                        String.downcase(selector) == String.downcase(alias_name))
                 end)
@@ -308,23 +308,19 @@ defmodule SelectoDBSQLite.Rollup do
 
         column = Adapter.quote_identifier(Sql.projection_alias(position))
 
+        # A plain direction places NULL as PostgreSQL does, like the order of
+        # any other query (Selecto.Builder.Sql.Order).
         case direction do
-          :asc ->
-            [column, " ASC"]
-
-          :desc ->
-            [column, " DESC"]
-
           :asc_nulls_first ->
             [column, " ASC"]
 
           :desc_nulls_last ->
             [column, " DESC"]
 
-          :asc_nulls_last ->
+          last when last in [:asc, :asc_nulls_last] ->
             ["CASE WHEN ", column, " IS NULL THEN 1 ELSE 0 END ASC, ", column, " ASC"]
 
-          :desc_nulls_first ->
+          first when first in [:desc, :desc_nulls_first] ->
             ["CASE WHEN ", column, " IS NULL THEN 0 ELSE 1 END ASC, ", column, " DESC"]
         end
       end)
@@ -332,7 +328,8 @@ defmodule SelectoDBSQLite.Rollup do
     if clauses == [], do: [], else: [" ORDER BY ", Enum.intersperse(clauses, ", ")]
   end
 
-  defp unalias({:field, expression, _}), do: expression
+  defp unalias({:field, expression, _}), do: unalias(expression)
+  defp unalias({:field, expression}), do: unalias(expression)
   defp unalias(expression), do: expression
 
   defp pagination!(set) do

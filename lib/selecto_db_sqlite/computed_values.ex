@@ -8,7 +8,6 @@ defmodule SelectoDBSQLite.ComputedValues do
     "integer" => "INTEGER",
     "decimal" => "NUMERIC",
     "boolean" => "INTEGER",
-    "date" => "TEXT",
     "utc_datetime" => "TEXT"
   }
 
@@ -110,6 +109,20 @@ defmodule SelectoDBSQLite.ComputedValues do
     if sql?(left) and present?(left) and sql?(right) and present?(right),
       do: {:ok, ["(CAST(", left, " AS REAL) / CAST(", right, " AS REAL))"]},
       else: invalid(:divide)
+  end
+
+  # The date as it is written. `date()` alone would take a number for a Julian day
+  # and the text "now" for today; with a time after the first ten characters
+  # neither is one, and the result is NULL.
+  def render(
+        %ComputedValue{operation: :cast, type: "date", path: [], expression: expression} =
+          fragment,
+        _selecto
+      )
+      when map_size(fragment) == 5 do
+    if sql?(expression) and present?(expression),
+      do: {:ok, ["date(substr(", expression, ", 1, 10) || ' 00:00')"]},
+      else: invalid(:cast)
   end
 
   def render(

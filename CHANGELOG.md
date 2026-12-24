@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Fixed: a cast to a date (`Selecto.Expr.cast(field, :date)`, or a computed column) gives the
+  date of a naive datetime. Before, SQLite kept the time, so grouping by day gave one group
+  per moment. Text that does not begin with a date gives NULL.
+- Breaking: `ROLLUP`, `CUBE` and `GROUPING SETS` place NULL as any other query does and as
+  PostgreSQL does: last with `:asc` and first with `:desc`. Before, it was the other way
+  round there. The order can name a selected field as `{:field, name}` too.
+- Fixed: a single upsert that meets its candidate and transaction rules is stored. Before,
+  every one was refused with `:required_data_rule_pending`. Needs the matching `selecto`.
 - Breaking: a write or transaction whose `COMMIT` fails without a clear refusal, such as
   an I/O error or a full disk, fails with `:transaction_outcome_unknown`, since the file
   may hold it. Before, it was `:transaction_failed`. A deferred foreign key or a locked
