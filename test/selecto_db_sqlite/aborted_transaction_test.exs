@@ -128,6 +128,7 @@ defmodule SelectoDBSQLite.AbortedTransactionTest do
     end)
 
     sql(conn, "BEGIN")
+    test = self()
 
     waiter =
       Task.async(fn ->
@@ -137,10 +138,11 @@ defmodule SelectoDBSQLite.AbortedTransactionTest do
           Adapter.transaction(conn, fn _ -> {:ok, :never} end)
         ]
 
+        send(test, :waited)
         receive do: (:finish -> results)
       end)
 
-    Process.sleep(400)
+    assert_receive :waited, 30_000
     sql(conn, "COMMIT")
 
     # The waiter is still alive: a lease granted to it late would block this.
