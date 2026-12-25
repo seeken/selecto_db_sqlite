@@ -537,9 +537,15 @@ defmodule SelectoDBSQLite.HostLimitedGraphTest do
   test "a limit on another column than the tenant describes the order alone", %{db: db} do
     declared = put_in(orders(lines(:tenant_id)), [:source, :tenant_field], :tenant_id)
 
-    for domain <- [orders(lines(:tenant_id)), declared],
-        limit <- [{"note", {:!=, "closed"}}, {"id", {:>=, 1}}] do
-      engine = db |> engine(domain) |> Selecto.Tenant.host_filter(limit)
+    for limit <- [{"note", {:!=, "closed"}}, {"id", {:>=, 1}}] do
+      # An order that declares its tenant reaches only the lines of that tenant.
+      engine = db |> engine(declared) |> Selecto.Tenant.host_filter(limit)
+      foreign = [%{"id" => 2, "note" => "new"}]
+      assert {:error, %{code: :cardinality_mismatch}} = write(engine, :update, foreign)
+      assert {:ok, _result} = write(engine, :update, [%{"id" => 1, "note" => "old"}])
+      assert [[1 | _], [2 | _], [3 | _], [4 | _]] = rows(db)
+
+      engine = db |> engine(orders(lines(:tenant_id))) |> Selecto.Tenant.host_filter(limit)
       assert {:ok, _result} = write(engine, :update, [%{"id" => 2, "note" => "new"}])
       assert rows(db) == [[2, 1, "other", "new"], [4, 2, "other", "old"]]
 
@@ -582,7 +588,7 @@ defmodule SelectoDBSQLite.HostLimitedGraphTest do
       end
 
       foreign = [%{"org_id" => "other", "note" => "new"}]
-      assert {:error, %{code: :query_rule_violation}} = write(engine, :update, foreign)
+      assert {:error, %{code: :tenant_mismatch}} = write(engine, :update, foreign)
       own = [%{"id" => 1, "note" => "old"}, %{"org_id" => "acme", "note" => "new"}]
       assert {:ok, _result} = write(engine, :update, own)
       assert {:ok, _result} = write(engine, :update, [%{"id" => 1, "note" => "old"}])

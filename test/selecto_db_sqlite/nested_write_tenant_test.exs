@@ -521,7 +521,8 @@ defmodule SelectoDBSQLite.NestedWriteTenantTest do
 
         if ids in allowed do
           assert {^set_up, {:ok, _result}} = {set_up, result}
-          left = if ids == "acme", do: [2, 3, 4], else: []
+          # Between two tenants the lines are still those of the order's own.
+          left = if ids == "acme", do: [2, 3, 4], else: [3, 4]
           assert {set_up, line_ids(db)} == {set_up, left}
         else
           assert {^set_up, {:error, %{code: :unbound_child_tenant} = error}} = {set_up, result}
@@ -546,7 +547,8 @@ defmodule SelectoDBSQLite.NestedWriteTenantTest do
         engine = domain |> Map.put(:required_filters, [{"note", {:!=, "x"}}]) |> configure(db)
         reset_lines(db)
         assert {:ok, _result} = update(engine, %{"lines" => []})
-        assert line_ids(db) == []
+        # An order that declares its tenant keeps the other tenant's lines.
+        assert line_ids(db) == if(root, do: [3, 4], else: [])
       end
     end
 
