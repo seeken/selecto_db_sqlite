@@ -882,6 +882,9 @@ defmodule SelectoDBSQLite.Adapter do
     end
   end
 
+  # Read to be compared with what a person confirmed. The data rules read it once more.
+  defp track_physical_record(%{candidate: false}, _physical_id, _opts), do: :ok
+
   defp track_physical_record(request, physical_id, opts) do
     case Keyword.get(opts, :protected_candidate_tracker) do
       nil ->

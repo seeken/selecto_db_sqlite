@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- An action that a person has to confirm (`docs/confirmation.md` in `selecto`) is compared,
+  row by row, with what they were shown. Needs the matching `selecto`.
+- Fixed: a write with a row revision, in a domain with data rules that read the same row,
+  is carried out. Before, it was refused with `:ambiguous_candidate_identity`. Needs the
+  matching `selecto`.
 - Fixed: a cast to a date (`Selecto.Expr.cast(field, :date)`, or a computed column) gives the
   date of a naive datetime. Before, SQLite kept the time, so grouping by day gave one group
   per moment. Text that does not begin with a date gives NULL.
