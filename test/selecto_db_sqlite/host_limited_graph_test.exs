@@ -617,15 +617,17 @@ defmodule SelectoDBSQLite.HostLimitedGraphTest do
       assert {lines, rows(db)} == {lines, before}
     end
 
-    for ownership <- [:shared_association, :join_association] do
+    for {ownership, code} <- [
+          shared_association: :write_operation_not_enabled,
+          join_association: :invalid_domain
+        ] do
       engine =
         domain
         |> put_in([:writes, :relationships, :lines, :ownership], ownership)
         |> then(&Selecto.configure!(&1, db, adapter: Adapter, validate: false))
         |> Selecto.with_tenant("acme")
 
-      assert {:error, %{type: type}} = write(engine, :update, [%{"id" => 4, "note" => "taken"}])
-      assert type in [:invalid_graph, :invalid_domain]
+      assert {:error, %{type: ^code}} = write(engine, :update, [%{"id" => 4, "note" => "taken"}])
       assert {ownership, rows(db)} == {ownership, before}
     end
   end
