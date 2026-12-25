@@ -440,9 +440,20 @@ defmodule SelectoDBSQLite.Dialect do
 
   @impl true
   def render_text_search_rank(%Rank{} = rank, selecto) do
-    if SelectoDBSQLite.FtsIndex.declared?(selecto),
-      do: render_external_rank(rank, selecto),
-      else: render_root_rank(rank, selecto)
+    cond do
+      # BM25 weighs each word by the rows of the whole table that have it.
+      Selecto.Tenant.domain_tenant_columns(selecto) != [] ->
+        error("the rank of a text search on SQLite counts the rows of every tenant",
+          code: :unsupported_feature,
+          unsupported_feature: :text_search_rank
+        )
+
+      SelectoDBSQLite.FtsIndex.declared?(selecto) ->
+        render_external_rank(rank, selecto)
+
+      true ->
+        render_root_rank(rank, selecto)
+    end
   end
 
   defp render_external_rank(rank, selecto) do

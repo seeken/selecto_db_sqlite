@@ -171,6 +171,13 @@ defmodule SelectoDBSQLite.CoDomainFtsLookupTest do
       |> update_in([:source, :fields], &(&1 ++ [:tenant_id]))
       |> put_in([:source, :columns, :tenant_id], %{type: :integer})
 
+    # The rank would tell of the rows of other tenants.
+    ranked = Selecto.with_tenant(target(db, authored), 7)
+
+    assert {:error, %Selecto.Error{code: :unsupported_feature}} =
+             Selecto.CoDomain.lookup(authored, ranked, :people, "Ada")
+
+    authored = put_in(authored, [:co_domains, :people, :search, :rank], false)
     query = target(db, authored)
 
     assert {:error, %Selecto.Error{details: %{code: :missing_tenant_scope}}} =

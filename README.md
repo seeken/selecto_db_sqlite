@@ -425,7 +425,9 @@ rowid-alias primary key, public stored text-affinity search columns, `unicode61`
 columns refuse. The bounded DDL parser accepts ordinary quoted identifiers and
 the `content`, `content_rowid`, `tokenize` and `detail` options; other index options
 refuse. Required, trusted tenant, named and request scopes stay in the root query.
-The host owns index freshness and maintenance; Selecto does not invent an index
+In a domain with a `tenant_field` the search works, but its rank is refused with
+`:unsupported_feature`, also a lookup with `rank: true`: `bm25` weighs a word by the rows of
+every tenant. The host owns index freshness and maintenance; Selecto does not invent an index
 declaration or update index rows.
 
 ### Attach Database
