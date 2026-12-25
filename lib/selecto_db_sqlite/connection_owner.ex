@@ -41,7 +41,7 @@ defmodule SelectoDBSQLite.ConnectionOwner do
   # would stay queued and be granted a lease that it never releases.
   defp lease(connection) do
     with {:ok, owner} <- coordinator(connection) do
-      GenServer.call(owner, {:acquire, self(), acquire_timeout()}, :infinity)
+      request(owner, {:acquire, self(), acquire_timeout()})
     end
   end
 
@@ -155,8 +155,17 @@ defmodule SelectoDBSQLite.ConnectionOwner do
   defp call(connection, message) do
     case :global.whereis_name({__MODULE__, connection}) do
       :undefined -> {:error, :sqlite_connection_owner_unavailable}
-      pid -> GenServer.call(pid, message, :infinity)
+      pid -> request(pid, message)
     end
+  end
+
+  # The owner can end between the lookup and its answer, when the connection
+  # closes. For the caller it is then as gone as one that was not found.
+  defp request(owner, message) do
+    GenServer.call(owner, message, :infinity)
+  catch
+    :exit, {_reason, {GenServer, :call, _arguments}} ->
+      {:error, :sqlite_connection_owner_unavailable}
   end
 
   defp coordinator(connection) do

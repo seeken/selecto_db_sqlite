@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fixed: a call that waits for a connection while another process closes it gets
+  `{:error, :sqlite_connection_owner_unavailable}`. Before, the waiting process could exit.
 - An action that a person has to confirm (`docs/confirmation.md` in `selecto`) is compared,
   row by row, with what they were shown. Needs the matching `selecto`.
 - Fixed: a write with a row revision, in a domain with data rules that read the same row,

@@ -93,6 +93,43 @@ defmodule SelectoDBSQLite.ConnectionOwnerTest do
     assert sql(connection, "SELECT * FROM items") == []
   end
 
+  test "callers whose request the closing owner did not read get an error", %{
+    connection: connection
+  } do
+    :ok = SelectoDBSQLite.ConnectionOwner.acquire(connection)
+    owner = :global.whereis_name({SelectoDBSQLite.ConnectionOwner, connection})
+    :sys.suspend(owner)
+
+    waiting =
+      for _ <- 1..4 do
+        Task.async(fn ->
+          try do
+            Adapter.execute(connection, "SELECT 1", [], [])
+          catch
+            :exit, reason -> {:exit, reason}
+          end
+        end)
+      end
+
+    wait_for_requests(owner, 4)
+    :ok = GenServer.stop(owner)
+
+    for answer <- Task.await_many(waiting, 5_000) do
+      assert answer == {:error, :sqlite_connection_owner_unavailable}
+    end
+
+    assert sql(connection, "SELECT 1") == [[1]]
+  end
+
+  defp wait_for_requests(owner, count) do
+    {:message_queue_len, waiting} = Process.info(owner, :message_queue_len)
+
+    if waiting < count do
+      Process.sleep(5)
+      wait_for_requests(owner, count)
+    end
+  end
+
   defp sql(connection, text) do
     assert {:ok, %{rows: rows}} = Adapter.execute(connection, text, [], [])
     rows
