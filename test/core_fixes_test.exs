@@ -193,4 +193,23 @@ defmodule SelectoDBSQLite.CoreFixesTest do
 
     assert rows(q) == [["2026-03-15T20:15:00"]]
   end
+
+  test "hours between dates are counted in UTC, and refused in another zone", %{conn: conn} do
+    sql!(conn, "CREATE TABLE fix_events(id INTEGER, at DATE)")
+    sql!(conn, "INSERT INTO fix_events VALUES(1,'2026-03-08')")
+
+    next_day = ["cast", ["literal", "2026-03-09", "string"], "date"]
+    hours = {:computed_value, ["hours_between", ["field", "at"], next_day]}
+    query = conn |> base(domain(:date)) |> Selecto.select([hours])
+
+    for query <- [query, Selecto.timezone(query, "UTC")] do
+      assert [[hours]] = rows(query)
+      assert_in_delta hours, 24, 1.0e-6
+    end
+
+    assert {:error, %{details: %{unsupported_feature: :computed_value}}} =
+             query
+             |> Selecto.timezone("America/Denver")
+             |> Selecto.execute(analyze_complexity: false)
+  end
 end
