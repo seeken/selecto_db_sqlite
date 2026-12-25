@@ -6,6 +6,9 @@
   the domain has a `tenant_field`. `bm25` weighs a word by the rows of every tenant, so a rank
   told what others had written. The search itself, and ranks in a domain without a tenant, are
   as before.
+- Breaking: an insert whose guard reads a decimal answers `:query_rule_not_evaluable` for a
+  number that it cannot compare, such as `"0x10"`, `"NaN"` or an infinity. Before, it was
+  `:invalid_value`, which text that is no number still is. Nothing is stored in either case.
 - Fixed: a call that waits for a connection while another process closes it gets
   `{:error, :sqlite_connection_owner_unavailable}`. Before, the waiting process could exit.
 - An action that a person has to confirm (`docs/confirmation.md` in `selecto`) is compared,

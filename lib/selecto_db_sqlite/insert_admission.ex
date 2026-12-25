@@ -203,6 +203,7 @@ defmodule SelectoDBSQLite.InsertAdmission do
       kind = TypedValue.kind(type)
 
       with {:ok, value} <- resolve_value(expression, context),
+           false <- kind == "decimal" and field in required and other_number?(value),
            :ok <- TypedValue.validate(field, type, value),
            true <- field not in required or canonical?(kind, value) do
         {:cont, {:ok, Map.put(values, field, value)}}
@@ -212,6 +213,14 @@ defmodule SelectoDBSQLite.InsertAdmission do
       end
     end)
   end
+
+  # A number, but not one that a condition can compare as a decimal. Text that is no
+  # number at all is an invalid value.
+  defp other_number?(value) when is_binary(value) do
+    Regex.match?(~r/\A\s*[+-]?(?:0[xbo][0-9a-f_]+|nan|inf(?:inity)?)\s*\z/i, value)
+  end
+
+  defp other_number?(_value), do: false
 
   defp resolve_value({:literal, value}, _context), do: {:ok, value}
   defp resolve_value({:context, key}, context), do: Map.fetch(context, key)
