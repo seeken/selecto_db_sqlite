@@ -392,7 +392,7 @@ defmodule SelectoDBSQLite.Adapter do
       transactions: true,
       atomic_batch: true,
       mutation_expressions: true,
-      reference_conditions: returning?,
+      reference_conditions: returning? and Selecto.Write.ReferenceConditions.kinds(),
       graph_domain_inference: true,
       write_graph:
         returning? and
@@ -1110,11 +1110,14 @@ defmodule SelectoDBSQLite.Adapter do
     end
   end
 
-  defp check_key(connection, command, opts) do
-    with {:ok, statement} <- WriteCompiler.compile_key_check(command, opts),
-         {:ok, %{rows: [[allowed]]}} <-
+  defp check_key(connection, command, opts),
+    do: answer(connection, WriteCompiler.compile_key_check(command, opts), opts)
+
+  defp answer(connection, statement, opts) do
+    with {:ok, statement} <- statement,
+         {:ok, %{rows: [[answer]]}} <-
            execute(connection, statement.text, statement.params, opts) do
-      {:ok, allowed == 1}
+      {:ok, answer == 1}
     else
       {:error, %Error{}} = error -> error
       {:error, reason} -> {:error, write_error(:execution_failed, reason)}
@@ -1126,7 +1129,11 @@ defmodule SelectoDBSQLite.Adapter do
          :ok <- SelectoDBSQLite.InsertAdmission.enforce(connection, command, opts),
          {:ok, statement} <- WriteCompiler.compile(command, opts),
          {:ok, query_result} <- execute_guarded_statement(connection, command, statement, opts),
-         {:ok, affected_rows} <- enforce_cardinality(command, query_result) do
+         {:ok, affected_rows} <- enforce_cardinality(command, query_result),
+         :ok <-
+           ReferenceGuards.written(command, affected_rows, fn ->
+             answer(connection, WriteCompiler.compile_match(command, opts), opts)
+           end) do
       reference_only? = Map.get(command.metadata, :reference_only) == true
 
       {:ok,

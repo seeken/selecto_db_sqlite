@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Breaking: an update that only the guard of a reference keeps from its rows is a
+  `:cardinality_mismatch`, whatever count was expected. Before, it was a success with no rows
+  if none was expected. Needs the matching `selecto`.
 - Security, breaking: the rank of a text search is refused with `:unsupported_feature` where
   the domain has a `tenant_field`. `bm25` weighs a word by the rows of every tenant, so a rank
   told what others had written. The search itself, and ranks in a domain without a tenant, are

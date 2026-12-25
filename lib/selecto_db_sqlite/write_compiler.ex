@@ -53,6 +53,21 @@ defmodule SelectoDBSQLite.WriteCompiler do
     end
   end
 
+  @doc false
+  # Whether an update finds a row, for one whose guards let it write none.
+  def compile_match(%Command{} = command, opts) do
+    opts = with_field_types(opts, command.metadata)
+
+    with {:ok, predicate} <- compile_predicate(command.predicate, opts, 0) do
+      {:ok,
+       %{
+         text:
+           "SELECT EXISTS (SELECT 1 FROM #{quote_relation(command.relation)} WHERE #{predicate.text})",
+         params: predicate.params
+       }}
+    end
+  end
+
   defp compile_insert(command, opts) do
     opts = with_field_types(opts, command.metadata)
 
