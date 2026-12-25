@@ -316,12 +316,9 @@ defmodule SelectoDBSQLite.NestedWriteTenantTest do
 
     test "a child can't make its tenant optional", %{db: db} do
       path = [:writes, :relationships, :lines, :domain, :writes, :scope, :tenant, :required]
-      engine = tenant_domain() |> put_in(path, false) |> configure(db)
 
-      for engine <- [engine, Selecto.with_tenant(engine, "acme")] do
-        reset_sites(db)
-        assert {:error, _error} = update(engine, %{"lines" => []})
-        assert sql(db, "SELECT count(*) FROM lines") == [[4]]
+      assert_raise Selecto.Error, ~r/Set writes.scope.tenant.required to true/, fn ->
+        tenant_domain() |> put_in(path, false) |> configure(db)
       end
     end
 

@@ -119,6 +119,44 @@ defmodule SelectoDBSQLite.TenantForeignKeyGuardTest do
              [[7, 70, "t"], [7, 70, "t"]]
   end
 
+  # No match counts as zero, with RETURNING too. A table with a trigger, which could
+  # leave rows out, takes no write.
+  test "an update of any number of rows tells a refused reference", %{connection: connection} do
+    execute!(connection, "INSERT INTO tasks VALUES (2, 8, 80, 'theirs')")
+
+    many = fn project, tenant, returning ->
+      predicate = {:eq, {:field, :tenant_id}, {:literal, tenant}}
+      changes = %{predicate: predicate, expected_cardinality: :many, returning: returning}
+      Map.merge(update!(project), changes)
+    end
+
+    run = &Adapter.execute_write_unsafe(connection, &1, [])
+    tasks = fn -> rows!(connection, "SELECT id, project_id, name FROM tasks ORDER BY id") end
+    before = tasks.()
+
+    for returning <- [:none, [:id]] do
+      assert {:error, %Error{type: :cardinality_mismatch}} = run.(many.(80, 7, returning))
+      assert {:ok, %Result{affected_rows: 0}} = run.(many.(70, 9, returning))
+    end
+
+    assert tasks.() == before
+    assert {:ok, %Result{affected_rows: 1, rows: [_row]}} = run.(many.(70, 7, [:id]))
+    changed = tasks.()
+    assert changed == [[1, 70, "t"], [2, 80, "theirs"]]
+
+    execute!(
+      connection,
+      "CREATE TRIGGER ignored BEFORE UPDATE ON tasks BEGIN SELECT RAISE(IGNORE); END"
+    )
+
+    for project <- [70, 80], returning <- [:none, [:id]] do
+      assert {:error, %Error{details: %{code: :native_write_effects_not_evaluable}}} =
+               run.(many.(project, 7, returning))
+    end
+
+    assert tasks.() == changed
+  end
+
   defp insert!(project_id, guards \\ [@tenant_guard]) do
     command!(%{
       operation: :insert,

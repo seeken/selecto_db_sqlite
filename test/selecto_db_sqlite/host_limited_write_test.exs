@@ -29,6 +29,86 @@ defmodule SelectoDBSQLite.HostLimitedWriteTest do
     }
   end
 
+  test "a second tenant cannot be made optional", %{db: db, engine: engine} do
+    domain = put_in(domain(), [:writes, :scope, :tenant], %{field: :site_id, required: false})
+
+    assert {:error, %{code: :invalid_domain}} = Selecto.configure(domain, db, adapter: Adapter)
+
+    result =
+      domain
+      |> SelectoUpdato.new()
+      |> SelectoUpdato.filter({"id", 2})
+      |> SelectoUpdato.update(%{note: "new"})
+      |> SelectoUpdato.execute(engine)
+
+    assert @rows == sql(db, "SELECT * FROM lines")
+    assert {:error, %{code: :invalid_domain, message: message}} = result
+    assert message =~ "leave it out"
+  end
+
+  test "two tenants share a site but each sees only its own line", %{db: db} do
+    sql(db, "CREATE TABLE sites (id TEXT PRIMARY KEY, name TEXT)")
+    sql(db, "INSERT INTO sites VALUES ('S1', 'North')")
+
+    site = %{
+      source_table: "sites",
+      primary_key: :id,
+      fields: [:id, :name],
+      columns: %{id: %{type: :string}, name: %{type: :string}},
+      associations: %{}
+    }
+
+    domain =
+      domain()
+      |> put_in([:source, :associations, :site], %{
+        queryable: :sites,
+        field: :site,
+        owner_key: :site_id,
+        related_key: :id
+      })
+      |> put_in([:schemas, :sites], site)
+      |> put_in([:joins, :site], %{type: :left, name: "site"})
+
+    for {tenant, id} <- [{"acme", 1}, {"beta", 3}] do
+      assert {:ok, {[[^id, "North"]], _, _}} =
+               domain
+               |> Selecto.configure!(db, adapter: Adapter)
+               |> Selecto.with_tenant(tenant)
+               |> Selecto.filter({"site_id", "S1"})
+               |> Selecto.select(["id", "site.name"])
+               |> Selecto.execute()
+    end
+
+    invalid = put_in(domain, [:writes, :scope, :tenant, :required], false)
+
+    for validate <- [true, false] do
+      assert {:error, %{code: :invalid_domain}} =
+               Selecto.configure(invalid, db, adapter: Adapter, validate: validate)
+    end
+  end
+
+  test "the host must supply both tenants with or without the flag", %{db: db} do
+    for tenant <- [%{field: :site_id}, %{field: :site_id, required: true}] do
+      reset(db)
+      domain = put_in(domain(), [:writes, :scope, :tenant], tenant)
+      engine = domain |> Selecto.configure!(db, adapter: Adapter) |> Selecto.with_tenant("acme")
+
+      update =
+        domain
+        |> SelectoUpdato.new()
+        |> SelectoUpdato.filter({"site_id", "S1"})
+        |> SelectoUpdato.update(%{note: "new"})
+
+      scoped = Selecto.Tenant.host_filter(engine, @site)
+      assert {:ok, _} = SelectoUpdato.execute(update, scoped)
+      assert sql(db, "SELECT * FROM lines") == [[1, "acme", "S1", "new"] | tl(@rows)]
+
+      reset(db)
+      assert {:error, %{code: :missing_tenant_scope}} = SelectoUpdato.execute(update, engine)
+      assert @rows == sql(db, "SELECT * FROM lines")
+    end
+  end
+
   for {name, limit} <- [
         host_filter: quote(do: &Selecto.Tenant.host_filter/2),
         require_tenant_filter: quote(do: &Selecto.Tenant.require_tenant_filter/2),
