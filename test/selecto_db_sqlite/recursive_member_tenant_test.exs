@@ -98,6 +98,8 @@ defmodule SelectoDBSQLite.RecursiveMemberTenantTest do
       query = trees(db, root, tenant(base), tenant(step))
       name = "#{root.source_table}: #{inspect(base)} and #{inspect(step)}"
 
+      # Joined to the rows of a tenant's table, the member has to be held to their tenant.
+      want = if root == @nodes, do: :missing_tenant_scope, else: want
       assert {name, read(query)} == {name, want}
 
       if root == @nodes do

@@ -83,11 +83,16 @@ defmodule SelectoDBSQLite.PreparedWriteSafety do
                    opts
                  ),
                true <- used + length(keys) <= @max_foreign_keys,
-               true <- Enum.all?(keys, &safe_key?(&1, targets)),
-               true <- safe_deletes?(connection, table, keys, targets, changed_tables, opts) do
+               {_table, nil} <- {table, Enum.find(keys, &(not safe_key?(&1, targets)))},
+               {_table, nil} <-
+                 {table, unsafe_delete(connection, table, keys, targets, changed_tables, opts)} do
             {:cont, {:ok, used + length(keys)}}
           else
-            _ -> {:halt, pending()}
+            {table, [_id, _seq, _parent, from | _]} ->
+              {:halt, pending(%{blocked_by: "a foreign key: #{from} of #{table}"})}
+
+            _ ->
+              {:halt, pending()}
           end
         end)
         |> case do
@@ -189,39 +194,44 @@ defmodule SelectoDBSQLite.PreparedWriteSafety do
     end
   end
 
-  defp safe_deletes?(connection, child, keys, targets, changed_tables, opts) do
+  # The first key whose action a delete could fire, or nil.
+  defp unsafe_delete(connection, child, keys, targets, changed_tables, opts) do
     keys
     |> Enum.group_by(&hd/1)
-    |> Enum.all?(fn {_id, keys} ->
-      keys = Enum.sort_by(keys, &Enum.at(&1, 1))
-      [_id, _seq, parent, _from, _to, _update, action] = hd(keys)
-
-      case Map.get(targets, ascii_fold(parent)) do
-        nil ->
-          true
-
-        %{deletes: []} ->
-          true
-
-        target ->
-          cond do
-            action in ["NO ACTION", "RESTRICT"] ->
-              true
-
-            action in ["CASCADE", "SET NULL", "SET DEFAULT"] ->
-              # A sibling command can make a currently absent reference appear.
-              not MapSet.member?(changed_tables, ascii_fold(child)) and
-                trigger_free_plan?(connection, targets, changed_tables, opts) and
-                Enum.all?(
-                  target.deletes,
-                  &delete_references_absent?(connection, child, keys, target, &1, opts)
-                )
-
-            true ->
-              false
-          end
-      end
+    |> Enum.find_value(fn {_id, keys} ->
+      if not safe_delete?(connection, child, keys, targets, changed_tables, opts), do: hd(keys)
     end)
+  end
+
+  defp safe_delete?(connection, child, keys, targets, changed_tables, opts) do
+    keys = Enum.sort_by(keys, &Enum.at(&1, 1))
+    [_id, _seq, parent, _from, _to, _update, action] = hd(keys)
+
+    case Map.get(targets, ascii_fold(parent)) do
+      nil ->
+        true
+
+      %{deletes: []} ->
+        true
+
+      target ->
+        cond do
+          action in ["NO ACTION", "RESTRICT"] ->
+            true
+
+          action in ["CASCADE", "SET NULL", "SET DEFAULT"] ->
+            # A sibling command can make a currently absent reference appear.
+            not MapSet.member?(changed_tables, ascii_fold(child)) and
+              trigger_free_plan?(connection, targets, changed_tables, opts) and
+              Enum.all?(
+                target.deletes,
+                &delete_references_absent?(connection, child, keys, target, &1, opts)
+              )
+
+          true ->
+            false
+        end
+    end
   end
 
   defp trigger_free_plan?(connection, targets, changed_tables, opts) do
@@ -290,10 +300,10 @@ defmodule SelectoDBSQLite.PreparedWriteSafety do
         do: <<if(byte in ?A..?Z, do: byte + 32, else: byte)>>
       )
 
-  defp pending,
+  defp pending(details \\ %{}),
     do:
       {:error,
        Error.new(:validation, "automatic foreign-key effects are outside the prepared write plan",
-         details: %{code: :native_write_effects_not_evaluable}
+         details: Map.put(details, :code, :native_write_effects_not_evaluable)
        )}
 end

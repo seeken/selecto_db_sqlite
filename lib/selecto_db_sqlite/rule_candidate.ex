@@ -23,6 +23,7 @@ defmodule SelectoDBSQLite.RuleCandidate do
       |> project_row(request, fields, definitions, params, opts)
       |> with_unread(unread)
     else
+      {:error, %Error{details: %{fields: _}}} = error -> error
       _ -> pending()
     end
   rescue
@@ -109,11 +110,11 @@ defmodule SelectoDBSQLite.RuleCandidate do
               {:cont,
                {:ok, fields ++ [{field, kind}], definitions ++ [definition], params ++ [value]}}
             else
-              _ -> {:halt, pending()}
+              _ -> {:halt, pending(field)}
             end
           end
         else
-          _ -> {:halt, pending()}
+          _ -> {:halt, pending(field)}
         end
       end)
     else
@@ -135,13 +136,13 @@ defmodule SelectoDBSQLite.RuleCandidate do
         case Map.get(schema, field) do
           %{rowid_alias: true} when request.operation == :insert ->
             if Map.get(current, field) == nil,
-              do: {:halt, pending()},
+              do: {:halt, pending(field)},
               else: {:cont, {:ok, current}}
 
           %{default_sql: default} ->
             cond do
               not Map.has_key?(types, field) ->
-                {:halt, pending()}
+                {:halt, pending(field)}
 
               Map.has_key?(current, field) ->
                 {:cont, {:ok, current}}
@@ -150,11 +151,11 @@ defmodule SelectoDBSQLite.RuleCandidate do
                 {:cont, {:ok, Map.put(current, field, nil)}}
 
               true ->
-                {:halt, pending()}
+                {:halt, pending(field)}
             end
 
           _ ->
-            {:halt, pending()}
+            {:halt, pending(field)}
         end
       end)
       |> case do
@@ -288,6 +289,12 @@ defmodule SelectoDBSQLite.RuleCandidate do
        do: {:ok, value}
 
   defp scalar(_, _), do: :error
+
+  # The field is named: a rule reads it, or it cannot be left out.
+  defp pending(field) do
+    {:error, %Error{} = error} = pending()
+    {:error, %{error | details: Map.put(error.details, :fields, [field])}}
+  end
 
   defp pending do
     {:error,

@@ -71,8 +71,10 @@ defmodule SelectoDBSQLite.PreparedWriteSafetyTest do
     {:ok, batch} = Batch.new([update(:quantity, 3), update(:reference, "AB")])
     before = sql(db, "SELECT total_changes()")
 
-    assert {:error, %Error{details: %{code: :native_write_effects_not_evaluable}}} =
+    assert {:error, %Error{details: %{code: :native_write_effects_not_evaluable} = details}} =
              execute(db, batch)
+
+    assert details.blocked_by == "a foreign key: owner of unrelated"
 
     assert sql(db, "SELECT reference,quantity FROM items") == [["ab", 1]]
     assert sql(db, "SELECT total_changes()") == before

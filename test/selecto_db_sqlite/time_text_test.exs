@@ -51,10 +51,26 @@ defmodule SelectoDBSQLite.TimeTextTest do
         expected =
           for row <- @rows, compare.(order(elem(row, column), bound)), do: elem(row, 0)
 
-        for value <- [bound, DateTime.to_iso8601(bound), DateTime.to_naive(bound)] do
+        # A time without a zone takes no text with an offset.
+        text =
+          if field == "clock",
+            do: bound |> DateTime.to_naive() |> NaiveDateTime.to_iso8601(),
+            else: DateTime.to_iso8601(bound)
+
+        for value <- [bound, text, DateTime.to_naive(bound)] do
           filter = {field, {operator, value}}
           assert {filter, read(Selecto.filter(query, filter))} == {filter, expected}
         end
+      end
+    end
+
+    test "on a time without a zone refuse a text with an offset", %{query: query} do
+      for text <- ["2024-01-15T00:00:00Z", "2024-01-15T02:00:00+02:00"] do
+        assert {:error, %Selecto.Error{details: %{reason: :invalid_filter_value}}} =
+                 query
+                 |> Selecto.filter({"clock", {:gt, text}})
+                 |> Selecto.select(["id"])
+                 |> Selecto.execute()
       end
     end
 

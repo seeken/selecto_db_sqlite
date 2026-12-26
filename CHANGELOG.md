@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The details of `:native_write_effects_not_evaluable` name the foreign key whose action the
+  write could fire (`:blocked_by`), and those of `:required_data_rule_pending` the field that
+  the database's column cannot give the rule (`:fields`).
 - Breaking: an update that only the guard of a reference keeps from its rows is a
   `:cardinality_mismatch`, whatever count was expected. Before, it was a success with no rows
   if none was expected. Needs the matching `selecto`.

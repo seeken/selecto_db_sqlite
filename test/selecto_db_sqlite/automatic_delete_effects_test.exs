@@ -18,8 +18,10 @@ defmodule SelectoDBSQLite.AutomaticDeleteEffectsTest do
       assert {:error, %{details: %{code: :native_write_effects_not_evaluable}}} =
                Adapter.preview_write(db, delete(1))
 
-      assert {:error, %{details: %{code: :native_write_effects_not_evaluable}}} =
+      assert {:error, %{details: %{code: :native_write_effects_not_evaluable} = details}} =
                Adapter.execute_write_unsafe(db, delete(1))
+
+      assert details.blocked_by == "a foreign key: owner of children"
 
       assert sql(db, "SELECT * FROM items") == [[1, "ab"], [2, "other"]]
       assert sql(db, "SELECT owner FROM children") == [["ab"]]
