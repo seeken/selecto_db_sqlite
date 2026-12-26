@@ -377,8 +377,13 @@ defmodule SelectoDBSQLite.CoDomainFtsLookupTest do
   end
 
   test "public stored root fields, simple configuration and bounded input are required", %{db: db} do
+    withheld = put_in(domain(), [:source, :columns, :name, :internal], true)
+
+    assert_raise Selecto.Error, ~r/not public/, fn ->
+      Selecto.CoDomain.plan(withheld, target(db, withheld), :people, "Ada")
+    end
+
     for authored <- [
-          put_in(domain(), [:source, :columns, :name, :internal], true),
           put_in(domain(), [:source, :columns, :name, :computed], %{
             kind: :value,
             expression: ["literal", "Ada"]

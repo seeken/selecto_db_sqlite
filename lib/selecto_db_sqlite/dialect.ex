@@ -448,6 +448,13 @@ defmodule SelectoDBSQLite.Dialect do
           unsupported_feature: :text_search_rank
         )
 
+      Selecto.Domain.TableFilters.of(selecto.domain.source) != [] or
+          Selecto.required_filters(selecto) != [] ->
+        error("the rank of a text search on SQLite counts the rows that required filters hide",
+          code: :unsupported_feature,
+          unsupported_feature: :text_search_rank
+        )
+
       SelectoDBSQLite.FtsIndex.declared?(selecto) ->
         render_external_rank(rank, selecto)
 

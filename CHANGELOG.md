@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Security, breaking: `text_search_rank/3` is refused where required filters limit the table:
+  those of the domain or of its `source`, or those that an earlier
+  `Selecto.Tenant.require_tenant_filter/2,3` added. BM25 counts the rows of the whole table,
+  so the rank told about the hidden ones.
 - The details of `:native_write_effects_not_evaluable` name the foreign key whose action the
   write could fire (`:blocked_by`), and those of `:required_data_rule_pending` the field that
   the database's column cannot give the rule (`:fields`).

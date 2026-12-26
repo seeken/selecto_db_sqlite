@@ -169,13 +169,20 @@ defmodule SelectoDBSQLite.LateralTest do
   test "inferred metadata never grants hidden, computed or custom SQL output fields", ctx do
     child_source = put_in(ctx.orders, [:columns, :state, :internal], true)
 
-    child = fn _ ->
-      root(ctx.db, child_source)
-      |> Selecto.select(["state", X.as("id", "order_id")])
-      |> Selecto.filter({"person_id", {:ref, "selecto_root.id"}})
+    child = fn selected ->
+      fn _ ->
+        root(ctx.db, child_source)
+        |> Selecto.select(selected)
+        |> Selecto.filter({"person_id", {:ref, "selecto_root.id"}})
+      end
     end
 
-    q = root(ctx.db, ctx.people) |> Selecto.lateral_join(:left, child, "child")
+    assert_raise Selecto.Advanced.LateralJoin.CorrelationError, ~r/'state' not found/, fn ->
+      root(ctx.db, ctx.people) |> Selecto.lateral_join(:left, child.(["state"]), "child")
+    end
+
+    shown = child.([X.as("id", "order_id")])
+    q = root(ctx.db, ctx.people) |> Selecto.lateral_join(:left, shown, "child")
     assert Selecto.field(q, "child.order_id").type == :integer
     assert Selecto.field(q, "child.state") == nil
     assert_raise ArgumentError, fn -> Selecto.select(q, ["child.state"]) end

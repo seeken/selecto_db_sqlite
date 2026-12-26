@@ -45,10 +45,10 @@ defmodule SelectoDBSQLite.TextSearchRankTenantTest do
     }
   end
 
-  defp search(db, source) do
+  defp search(db, source, selected \\ ["rowid"]) do
     domain(source)
     |> Selecto.configure!(Selecto.Runtime.Context.new(Adapter, db), adapter: Adapter)
-    |> Selecto.select(["rowid"])
+    |> Selecto.select(selected)
     |> Selecto.filter({"body", {:text_search, "secret"}})
   end
 
@@ -85,5 +85,33 @@ defmodule SelectoDBSQLite.TextSearchRankTenantTest do
              query |> Selecto.with_tenant(7) |> Selecto.execute()
 
     assert Enum.to_list(row) == [1]
+  end
+
+  test "a table that states filters of its own has no rank", %{db: db} do
+    # The query reads the columns of the table, and rowid is not among them.
+    source = %{primary_key: :body, required_filters: [{"tenant_id", 7}]}
+    query = search(db, source, ["body"])
+    error = assert_raise Selecto.Error, fn -> query |> ranked() |> Selecto.to_sql() end
+    assert error.code == :unsupported_feature
+    assert error.message =~ "required filters"
+    assert {:ok, {[row], _columns, _aliases}} = Selecto.execute(query)
+    assert Enum.to_list(row) == ["secret plan"]
+  end
+
+  test "nor has a query with required filters of the domain or the host", %{db: db} do
+    filter = {"tenant_id", 7}
+    query = search(db, %{})
+    limited = put_in(query.domain[:required_filters], [filter])
+
+    for query <- [
+          limited,
+          Selecto.Tenant.require_tenant_filter(query, filter)
+        ] do
+      error = assert_raise Selecto.Error, fn -> ranked(query) end
+      assert error.code == :unsupported_feature
+      assert error.message =~ "required filters"
+      assert {:ok, {[row], _columns, _aliases}} = Selecto.execute(query)
+      assert Enum.to_list(row) == [1]
+    end
   end
 end
