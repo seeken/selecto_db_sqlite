@@ -393,6 +393,7 @@ defmodule SelectoDBSQLite.Adapter do
       atomic_batch: true,
       mutation_expressions: true,
       reference_conditions: returning? and Selecto.Write.ReferenceConditions.kinds(),
+      stored_tenants: true,
       graph_domain_inference: true,
       write_graph:
         returning? and

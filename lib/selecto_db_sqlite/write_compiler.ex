@@ -700,6 +700,8 @@ defmodule SelectoDBSQLite.WriteCompiler do
         exact_bytes(column) <> " = " <> exact_bytes("EXCLUDED." <> column)
       end)
 
+    exact = exact ++ stored_tenants(command, opts)
+
     {conditions, params} =
       case ReferenceConditions.conflict(command, SelectoDBSQLite.Adapter, &guard_tenant/3, 0) do
         nil -> {exact, []}
@@ -709,6 +711,20 @@ defmodule SelectoDBSQLite.WriteCompiler do
     if conditions == [],
       do: {"", []},
       else: {" WHERE " <> Enum.join(conditions, " AND "), params}
+  end
+
+  # The row that an upsert finds keeps its tenant.
+  defp stored_tenants(command, opts) do
+    for field <- Map.get(command.metadata, :stored_tenants, []) do
+      column = quote_identifier(field)
+      value = "EXCLUDED." <> column
+
+      cond do
+        ReferenceConditions.no_tenant?(command, field) -> column <> " IS NULL"
+        exact_field?(field, opts) -> exact_bytes(column) <> " = " <> exact_bytes(value)
+        true -> column <> " = " <> value
+      end
+    end
   end
 
   defp require_assignments([], operation),

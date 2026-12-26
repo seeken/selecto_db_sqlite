@@ -39,11 +39,11 @@ defmodule SelectoDBSQLite.ReferenceTenantTest do
     end
 
     for {name, declared, limit, allowed} <- [
-          {:none, :tenant_id, & &1, [1, 2, 3]},
+          {:none, :tenant_id, & &1, [2]},
           {:host_filter, :tenant_id, &Tenant.host_filter(&1, one), [2]},
           {:host_filter, nil, &Tenant.host_filter(&1, one), [2]},
           {:host_filter, :site_id, &Tenant.host_filter(&1, one), [2]},
-          {:several, :tenant_id, &Tenant.host_filter(&1, two), [1, 2]},
+          {:several, :tenant_id, &Tenant.host_filter(&1, two), [2]},
           {:both, nil, &(&1 |> Tenant.host_filter(two) |> Tenant.host_filter(one)), [2]},
           {:require_tenant_filter, nil, &Tenant.require_tenant_filter(&1, one), [2]},
           {:with_tenant, nil, &Selecto.with_tenant(&1, %{required_filters: [one]}), [2]},
@@ -103,7 +103,9 @@ defmodule SelectoDBSQLite.ReferenceTenantTest do
           {:host_filter, nil, nil, & &1, &host.(&1, one), [2]},
           {:host_filter, nil, :site_id, & &1, &host.(&1, one), [2]},
           {:domain, :tenant_id, nil, required, & &1, [2]},
-          {:several, nil, nil, & &1, &host.(&1, {"tenant_id", {:in, [2, 3]}}), [2, 3]},
+          {:several, :tenant_id, :tenant_id, & &1, &host.(&1, {"tenant_id", {:in, [2, 3]}}), [2]},
+          # Nothing says that the line has a tenant.
+          {:several, nil, nil, & &1, &host.(&1, {"tenant_id", {:in, [2, 3]}}), :refused},
           {:both, :site_id, :site_id, & &1, &(&1 |> host.(site) |> host.(one)), :refused},
           {:no_ids, nil, nil, & &1, &host.(&1, not_three), :refused}
         ],

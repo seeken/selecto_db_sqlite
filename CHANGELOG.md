@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Security: an upsert that writes the tenant column, or has it in its conflict target, changes the
+  row that it finds only if that row has the same tenant already, compared byte by byte.
+  Otherwise it is a `:cardinality_mismatch`. The adapter
+  reports this as `stored_tenants`. Needs the matching `selecto`.
+- Security: for a host with several tenants, or without a limit, an insert, update or upsert
+  checks that a referenced row has the tenant of the row that refers to it. Needs the matching
+  `selecto`.
 - Security, breaking: `text_search_rank/3` is refused where required filters limit the table:
   those of the domain or of its `source`, or those that an earlier
   `Selecto.Tenant.require_tenant_filter/2,3` added. BM25 counts the rows of the whole table,
