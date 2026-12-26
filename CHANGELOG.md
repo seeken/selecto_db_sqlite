@@ -26,6 +26,9 @@
 - Breaking: an insert whose guard reads a decimal answers `:query_rule_not_evaluable` for a
   number that it cannot compare, such as `"0x10"`, `"NaN"` or an infinity. Before, it was
   `:invalid_value`, which text that is no number still is. Nothing is stored in either case.
+- Fixed: a lateral join that a domain without a tenant declares in Elixir, as a query member, is
+  carried out again. Newer versions of `selecto` mark such a member, and the adapter refused the
+  mark. A child on a tenant's table is refused by `selecto`.
 - Fixed: a call that waits for a connection while another process closes it gets
   `{:error, :sqlite_connection_owner_unavailable}`. Before, the waiting process could exit.
 - An action that a person has to confirm (`docs/confirmation.md` in `selecto`) is compared,

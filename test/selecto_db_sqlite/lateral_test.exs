@@ -473,11 +473,18 @@ defmodule SelectoDBSQLite.LateralTest do
 
     assert child.(nil).set.engine_tenant_filters == [{"tenant_id", 1}]
 
-    member = named_join(ctx.db, ctx.people, child, :left)
+    people = Map.put(ctx.people, :tenant_field, :tenant_id)
+
+    member =
+      ctx.db
+      |> named_join(people, child, :left)
+      |> Selecto.with_tenant(1)
+      |> Selecto.apply_tenant_scope()
+
     assert rows(member) == [[1, 101], [2, 103], [3, 105], [4, nil]]
     {statement, params} = Selecto.to_sql(member)
     refute statement =~ "LATERAL"
-    assert params == [1, "open"]
+    assert params == [1, "open", 1]
 
     ad_hoc =
       root(ctx.db, ctx.people)
@@ -487,6 +494,140 @@ defmodule SelectoDBSQLite.LateralTest do
 
     assert rows(ad_hoc) == [[1, 101], [2, 103], [3, 105], [4, nil]]
     assert elem(Selecto.to_sql(ad_hoc), 1) == [1, "open"]
+  end
+
+  # Two tenants have orders of person 1, and all tenants share the people.
+  test "a shared root never leads to a lateral child on a tenant's table", ctx do
+    sql(ctx.db, "INSERT INTO orders VALUES(999,1,'open',2)")
+    orders = Map.put(ctx.orders, :tenant_field, :tenant_id)
+
+    child = fn tenant, limit ->
+      fn _ ->
+        query = root(ctx.db, orders)
+        query = if tenant, do: Selecto.with_tenant(query, tenant), else: query
+        query = if limit, do: Selecto.limit(query, limit), else: query
+
+        query
+        |> Selecto.select([X.as("id", "order_id")])
+        |> Selecto.filter({"person_id", {:ref, "selecto_root.id"}})
+      end
+    end
+
+    scope = %{tenant_id: 1, tenant_field: "tenant_id"}
+
+    for bound <- [nil, 1],
+        limit <- [nil, 1],
+        type <- [:left, :inner],
+        tenant <- [nil, 1] do
+      child = child.(bound, limit)
+      member = named_join(ctx.db, ctx.people, child, type)
+
+      # The lateral is in the query of another member.
+      above =
+        domain(ctx.people)
+        |> Map.put(:query_members, %{
+          ctes: %{
+            above: %{
+              query: fn -> named_join(ctx.db, ctx.people, child, type) end,
+              columns: ["id", "order_id"],
+              join: [owner_key: :id, related_key: :id, type: :inner]
+            }
+          }
+        })
+        |> Selecto.configure!(Selecto.Runtime.Context.new(Adapter, ctx.db), adapter: Adapter)
+        |> Selecto.with_cte(:above)
+        |> Selecto.select(["id", "above.order_id"])
+
+      # A caller's query reads the member.
+      ids = Selecto.select(%{member | set: %{member.set | selected: []}}, ["id"])
+
+      around =
+        ctx.db
+        |> root(ctx.people)
+        |> Selecto.filter({"id", {:subquery, :in, ids}})
+        |> Selecto.select(["id"])
+
+      for {name, query} <- [member: member, above: above, around: around],
+          query = if(tenant, do: Selecto.with_tenant(query, scope), else: query) do
+        {{executed, compiled}, calls} =
+          native_calls(ctx.db, fn ->
+            {code(&Selecto.execute/1, query), code(&Selecto.to_sql/1, query)}
+          end)
+
+        assert {name, bound, limit, type, tenant, executed, compiled} ==
+                 {name, bound, limit, type, tenant, :missing_tenant_scope, :missing_tenant_scope}
+
+        refute Enum.any?(calls, &business_query?/1)
+      end
+    end
+  end
+
+  test "a fragment made without its statement is held to that too", ctx do
+    shared = named_join(ctx.db, ctx.people, orders_of_person(ctx, nil), :left)
+    own = named_join(ctx.db, ctx.people, orders_of_person(ctx, :tenant_id), :left)
+
+    for {query, expected} <- [{shared, :ok}, {own, :error}] do
+      [spec] = query.set.lateral_joins
+      child = spec.subquery_builder.(query)
+      assert child.set.shared_root_member == "child"
+      fragment = %{join_type: :left, alias: "child", options: %{query: child}}
+
+      assert {^expected, answer} =
+               SelectoDBSQLite.Dialect.render_lateral_subquery(fragment, query)
+
+      if expected == :error, do: assert(answer.message =~ "tenant's table")
+    end
+
+    assert_raise Selecto.Builder.ScopeRefusal, fn ->
+      Selecto.Builder.Sql.benchmark_components(own)
+    end
+  end
+
+  defp orders_of_person(ctx, tenant_field) do
+    orders =
+      if tenant_field, do: Map.put(ctx.orders, :tenant_field, tenant_field), else: ctx.orders
+
+    fn _ ->
+      ctx.db
+      |> root(orders)
+      |> Selecto.select([X.as("id", "order_id")])
+      |> Selecto.filter({"person_id", {:ref, "selecto_root.id"}})
+    end
+  end
+
+  test "a lateral child has no lateral of its own", ctx do
+    orders = Map.put(ctx.orders, :tenant_field, :tenant_id)
+
+    inner = fn _ ->
+      root(ctx.db, orders)
+      |> Selecto.select([X.as("id", "order_id")])
+      |> Selecto.filter({"person_id", {:ref, "selecto_root.id"}})
+    end
+
+    outer = fn _ ->
+      ctx.db
+      |> root(ctx.people)
+      |> Selecto.lateral_join(:left, inner, "inside")
+      |> Selecto.select([X.as("id", "order_id")])
+      |> Selecto.filter({"id", {:ref, "selecto_root.id"}})
+    end
+
+    query = named_join(ctx.db, ctx.people, outer, :left)
+
+    for query <- [query, Selecto.with_tenant(query, %{tenant_id: 1, tenant_field: "tenant_id"})] do
+      {message, calls} = native_calls(ctx.db, fn -> refusal(query) end)
+      assert message =~ "ordinary unjoined row query"
+      assert calls == []
+    end
+  end
+
+  defp code(run, query) do
+    case run.(query) do
+      {:error, error} -> error.details[:code] || error.code
+      answer -> answer
+    end
+  rescue
+    refusal in Selecto.Builder.ScopeRefusal -> refusal.reason
   end
 
   test "engine tenant provenance outside the enforced child predicates refuses", ctx do

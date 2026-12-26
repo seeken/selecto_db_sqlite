@@ -26,7 +26,10 @@ defmodule SelectoDBSQLite.Lateral do
     :limit,
     :offset,
     :query_member,
-    :query_member_tenant_field
+    :query_member_tenant_field,
+    # The member's name, if a domain with a shared root declares it in Elixir. The core
+    # refuses such a child on a tenant's table when `lower/7` has it compiled.
+    :shared_root_member
   ]
 
   # SQLite has no LATERAL keyword. A flat child row query can instead be ranked
@@ -48,8 +51,11 @@ defmodule SelectoDBSQLite.Lateral do
          true <- correlations != [] and length(correlations) <= 32,
          :ok <- ordering(child),
          :ok <- prove_keys(parent, child, correlations),
-         :ok <- window_support(child) do
-      lower(type, to_string(name), parent, child, outputs, correlations, remaining)
+         :ok <- window_support(child),
+         {:ok, _sql} = lowered <-
+           lower(type, to_string(name), parent, child, outputs, correlations, remaining),
+         :ok <- shared_root_member(child) do
+      lowered
     else
       {:error, _} = error -> error
       _ -> error("SQLite lateral query is outside the bounded correlated row shape")
@@ -58,6 +64,14 @@ defmodule SelectoDBSQLite.Lateral do
 
   def render(_fragment, _parent),
     do: error("SQLite lateral queries support only flat LEFT and INNER child row queries")
+
+  # In a statement the core has refused such a child by now. A fragment that is made alone
+  # is no part of a statement, so nothing else looks at it. The child reads one table.
+  defp shared_root_member(child) do
+    if child.set[:shared_root_member] && Selecto.Tenant.domain_tenant_field(child),
+      do: error("SQLite lateral child of a shared root reads a tenant's table"),
+      else: :ok
+  end
 
   defp flat_shape(child) do
     valid =

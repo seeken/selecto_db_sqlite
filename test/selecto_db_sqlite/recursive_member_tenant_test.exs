@@ -1,6 +1,9 @@
+Code.require_file("test/support/refused_domains.exs", Mix.Project.deps_paths()[:selecto])
+
 defmodule SelectoDBSQLite.RecursiveMemberTenantTest do
   use ExUnit.Case, async: true
 
+  alias SelectoTest.RefusedDomains
   alias SelectoDBSQLite.Adapter
 
   # The two queries of a recursive member read one table, and their rows end up in one
@@ -47,7 +50,11 @@ defmodule SelectoDBSQLite.RecursiveMemberTenantTest do
       filter -> %{select: ["id"], filter: filter}
     end
 
-    Selecto.configure!(
+    # From a table that all tenants share to one of a tenant: that does not load.
+    configure =
+      if root == @products, do: &RefusedDomains.refused!/3, else: &Selecto.configure!/3
+
+    configure.(
       %{
         name: "Trees",
         source: root,

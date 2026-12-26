@@ -237,7 +237,7 @@ defmodule SelectoDBSQLite.HostLimitedWriteTest do
           insert: %{enabled: true},
           update: %{enabled: true},
           delete: %{enabled: true},
-          upsert: %{enabled: true, conflict_targets: [[:id, :tenant_id]], update: [:note]}
+          upsert: %{enabled: true, conflict_targets: [[:id, :tenant_id]]}
         },
         fields: %{
           id: %{insertable: true},
