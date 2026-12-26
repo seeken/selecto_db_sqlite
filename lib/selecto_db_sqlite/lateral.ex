@@ -25,6 +25,7 @@ defmodule SelectoDBSQLite.Lateral do
     :post_retarget_filters,
     :limit,
     :offset,
+    :query_member,
     :query_member_tenant_field
   ]
 
