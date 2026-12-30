@@ -4,7 +4,6 @@ defmodule SelectoDBSQLite.CoDomainFtsLookupTest do
 
   def domain do
     %{
-      schema_version: 1,
       name: "CertificationPeopleLookup",
       source: %{
         source_table: "selecto_cert_people",

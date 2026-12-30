@@ -1,7 +1,7 @@
 defmodule Selecto.DB.SQLite.MixProject do
   use Mix.Project
 
-  @selecto_ref "7d5e77731358f9b98cd9434c518b03ede7c062fe"
+  @selecto_ref "8eb3d071171a2cd9b36a0478f82a2e1a3b694c0c"
   @version "0.5.0"
   @source_url "https://github.com/selecto/selecto_db_sqlite"
 
