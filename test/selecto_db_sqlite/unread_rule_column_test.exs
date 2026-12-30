@@ -12,6 +12,8 @@ defmodule SelectoDBSQLite.UnreadRuleColumnTest do
     "tags" => {:array, :string}
   }
 
+  @both ["insert", "update"]
+
   setup do
     {:ok, connection} = Adapter.connect(database: ":memory:", temp_store: :memory)
     on_exit(fn -> Adapter.disconnect(connection) end)
@@ -23,9 +25,31 @@ defmodule SelectoDBSQLite.UnreadRuleColumnTest do
 
     sql(connection, ~s|INSERT INTO wide VALUES(1, 1, 1.5, '{"n":1}', '["x"]')|)
 
+    %{
+      connection: connection,
+      runtime: %Selecto{adapter: Adapter, connection: connection}
+    }
+  end
+
+  @rules %{
+    "schema" => "selecto.data_rules.v1",
+    "definitions" => %{
+      "positive" => %{"version" => 1, "test" => %{"op" => "number.gt", "bound" => "0"}}
+    },
+    "normalizers" => %{},
+    "bindings" => %{
+      "positive" => %{
+        "subject" => %{"scope" => "candidate", "path" => ["a"]},
+        "rule" => %{"id" => "positive", "version" => 1}
+      }
+    }
+  }
+
+  defp domain(:elixir) do
+    writable = %{"insertable" => true, "updatable" => true}
+
     {:ok, domain} =
       DirectWrite.import_domain(%{
-        "schema_version" => 1,
         "name" => "wide",
         "source" => %{
           "source_table" => "wide",
@@ -36,37 +60,52 @@ defmodule SelectoDBSQLite.UnreadRuleColumnTest do
         },
         "schemas" => %{},
         "joins" => %{},
-        "rules" => %{
-          "schema" => "selecto.data_rules.v1",
-          "definitions" => %{
-            "positive" => %{"version" => 1, "test" => %{"op" => "number.gt", "bound" => "0"}}
-          },
-          "normalizers" => %{},
-          "bindings" => %{
-            "positive" => %{
-              "subject" => %{"scope" => "candidate", "path" => ["a"]},
-              "rule" => %{"id" => "positive", "version" => 1}
-            }
-          }
-        },
+        "rules" => @rules,
         "writes" => %{
           "operations" => %{"insert" => %{"enabled" => true}, "update" => %{"enabled" => true}},
-          "fields" =>
-            Map.new(@types, fn {field, _} ->
-              {field, %{"insertable" => true, "updatable" => true}}
-            end)
+          "fields" => Map.new(@types, fn {field, _type} -> {field, writable} end)
         }
       })
 
-    %{
-      connection: connection,
-      domain: domain,
-      runtime: %Selecto{adapter: Adapter, connection: connection}
-    }
+    domain
   end
 
-  test "a data rule leaves float, JSON and array columns that it does not read alone", context do
-    %{connection: connection, domain: domain, runtime: runtime} = context
+  defp domain(:format_3) do
+    columns =
+      Map.new(@types, fn
+        {"id", type} -> {"id", %{"type" => type, "write" => ["insert"]}}
+        {"tags", _type} -> {"tags", %{"type" => "array", "items" => "string", "write" => @both}}
+        {field, type} -> {field, %{"type" => type, "write" => @both}}
+      end)
+
+    {:ok, domain} =
+      %{
+        "schema_version" => 3,
+        "name" => "wide",
+        "source" => %{
+          "source_table" => "wide",
+          "primary_key" => "id",
+          "rows" => "shared",
+          "columns" => columns,
+          "rules" => @rules
+        },
+        "writes" => %{"insert" => %{}, "update" => %{}}
+      }
+      |> Jason.encode!()
+      |> Selecto.Domain.load_json()
+
+    domain
+  end
+
+  for form <- [:elixir, :format_3] do
+    @form form
+    test "a data rule leaves float, JSON and array columns that it does not read alone, #{form}",
+         context do
+      unread(context, domain(@form))
+    end
+  end
+
+  defp unread(%{connection: connection, runtime: runtime}, domain) do
     stored = "SELECT a, ratio, json(body), json(tags) FROM wide WHERE id = 1"
 
     update = fn values ->
