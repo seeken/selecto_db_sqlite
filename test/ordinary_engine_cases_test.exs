@@ -5,3 +5,9 @@ defmodule SelectoDBSQLite.OrdinaryEngineCasesTest do
   use ExUnit.Case, async: true
   use SelectoTest.OrdinaryEngineCases, adapter: SelectoDBSQLite.Adapter
 end
+
+defmodule SelectoDBSQLite.OrdinaryEngineCasesInSchemaTest do
+  # The same for a domain that names its tables with their database, as `main.orders`.
+  use ExUnit.Case, async: true
+  use SelectoTest.OrdinaryEngineCases, adapter: SelectoDBSQLite.Adapter, in_schema: "main"
+end
